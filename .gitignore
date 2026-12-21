@@ -22,3 +22,6 @@ logs/
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# Database operasional lokal; simpan backup terpisah, jangan push ke GitHub.
+/.sgodean-data/

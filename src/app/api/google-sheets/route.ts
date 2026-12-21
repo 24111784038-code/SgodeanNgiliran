@@ -1,4 +1,7 @@
 import { getSessionFromRequest, validateCsrfRequest } from '@/lib/cashier-auth'
+import { readLocalCapacityTicket } from '@/lib/capacity-store'
+import { canSellTickets, normalizeCashierRole } from '@/lib/cashier-role'
+import { findSheetUserByIdentifier } from '@/lib/google-sheets-users'
 import {
   checkGoogleSheetsHealth,
   classifyGoogleSheetsError,
@@ -11,7 +14,7 @@ import { checkRateLimit, getClientIp } from '@/lib/rate-limit'
 const SHEETS_RATE_LIMIT = 30
 const SHEETS_WINDOW_MS = 60 * 1000 // 1 menit
 
-function authorizeRequest(request: Request, options: { requireCsrf: boolean; bucket: string }) {
+async function authorizeRequest(request: Request, options: { requireCsrf: boolean; bucket: string }) {
   if (options.requireCsrf) {
     const csrf = validateCsrfRequest(request)
     if (!csrf.ok) {
@@ -32,6 +35,16 @@ function authorizeRequest(request: Request, options: { requireCsrf: boolean; buc
       response: Response.json(
         { error: 'Sesi pengelola tidak valid atau sudah berakhir. Silakan masuk kembali.' },
         { status: 401, headers: { 'Cache-Control': 'no-store' } },
+      ),
+    }
+  }
+
+  if (!canSellTickets(session.role)) {
+    return {
+      ok: false as const,
+      response: Response.json(
+        { error: 'Kasir OUT tidak memiliki akses transaksi tiket.' },
+        { status: 403, headers: { 'Cache-Control': 'no-store' } },
       ),
     }
   }
@@ -73,6 +86,35 @@ function authorizeRequest(request: Request, options: { requireCsrf: boolean; buc
     }
   }
 
+  // Verifikasi izin terkini sebelum transaksi mutasi. Token lama dari
+  // akun yang dipindah menjadi Kasir OUT tidak boleh digunakan untuk menjual tiket.
+  if (options.requireCsrf && session.username) {
+    try {
+      const user = await findSheetUserByIdentifier(client.auth, client.spreadsheetId, session.username)
+      const role = user && user.username === session.username
+        ? normalizeCashierRole(user.role)
+        : null
+      if (!role || !canSellTickets(role)) {
+        return {
+          ok: false as const,
+          response: Response.json(
+            { error: 'Hak akses telah berubah. Silakan masuk kembali.' },
+            { status: 403, headers: { 'Cache-Control': 'no-store' } },
+          ),
+        }
+      }
+    } catch (error) {
+      const classified = classifyGoogleSheetsError(error)
+      return {
+        ok: false as const,
+        response: Response.json(
+          { error: classified.error },
+          { status: classified.status, headers: { 'Cache-Control': 'no-store' } },
+        ),
+      }
+    }
+  }
+
   return {
     ok: true as const,
     auth: client.auth,
@@ -81,7 +123,7 @@ function authorizeRequest(request: Request, options: { requireCsrf: boolean; buc
 }
 
 export async function GET(request: Request) {
-  const access = authorizeRequest(request, { requireCsrf: false, bucket: 'sheets-read' })
+  const access = await authorizeRequest(request, { requireCsrf: false, bucket: 'sheets-read' })
   if (!access.ok) return access.response
 
   try {
@@ -101,7 +143,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const access = authorizeRequest(request, { requireCsrf: true, bucket: 'sheets-write' })
+  const access = await authorizeRequest(request, { requireCsrf: true, bucket: 'sheets-write' })
   if (!access.ok) return access.response
 
   let body: unknown
@@ -127,6 +169,12 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (requestedTransactions.some(transaction => readLocalCapacityTicket(transaction.id))) {
+      return Response.json(
+        { error: 'Tiket lokal harus dikirim dari antrean sinkronisasi server.' },
+        { status: 409, headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
     const result = await syncTransactionsToSpreadsheet(
       access.auth,
       access.spreadsheetId,

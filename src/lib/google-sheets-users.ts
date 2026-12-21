@@ -78,7 +78,7 @@ function parseUserRow(row: string[], indexZeroBased: number): SheetUserRecord {
     username: (row[2] ?? '').trim().toLowerCase(),
     email: (row[3] ?? '').trim().toLowerCase(),
     passwordHash: (row[4] ?? '').trim(),
-    role: (row[5] ?? 'pengelola').trim() || 'pengelola',
+    role: (row[5] ?? 'menunggu').trim() || 'menunggu',
     resetTokenHash: (row[6] ?? '').trim(),
     resetTokenExp: (row[7] ?? '').trim(),
     createdAt: (row[8] ?? '').trim(),
@@ -101,6 +101,28 @@ export async function findSheetUserByIdentifier(
     }
   }
   return null
+}
+
+
+// Login is strictly read-only: do not recreate tabs or headers on authentication.
+export async function findSheetUserForLogin(
+  auth: JWT, spreadsheetId: string, identifier: string,
+): Promise<SheetUserRecord | null> {
+  const target=identifier.trim().toLowerCase()
+  if(!target)return null
+  const baseUrl=getBaseUrl(spreadsheetId)
+  const quoted=quoteSheetTitle(USERS_SHEET_NAME)
+  const res=await auth.request<ValuesGetResponse>({
+    url:`${baseUrl}/values/${encodeURIComponent(`${quoted}!A1:I`)}`,
+    timeout:5000,retry:false,
+  })
+  const rows=res.data.values??[]
+  if(!rows[0] || !USER_SHEET_HEADERS.every((header,index)=>rows[0][index]===header)) {
+    throw new Error('Format tab akun tidak valid.')
+  }
+  const matches=rows.slice(1).map(parseUserRow).filter(record=>record.username===target || record.email===target)
+  if(matches.length>1)throw new Error('Identitas akun tidak unik.')
+  return matches[0]??null
 }
 
 export async function createSheetUser(
@@ -143,7 +165,7 @@ export async function createSheetUser(
           usernameLower,
           emailLower,
           input.passwordHash,
-          'pengelola',
+          'menunggu',
           '',
           '',
           createdAt,
@@ -159,7 +181,7 @@ export async function createSheetUser(
       name: input.name.trim(),
       username: usernameLower,
       email: emailLower,
-      role: 'pengelola',
+      role: 'menunggu',
     },
   }
 }

@@ -50,12 +50,12 @@ export default function LoginPage() {
         },
         body: JSON.stringify({ identifier, password: loginPassword }),
       })
-      const data = (await res.json()) as { authenticated?: boolean; error?: string }
+      const data = (await res.json()) as { authenticated?: boolean; error?: string; user?: { role?: string } }
       if (!res.ok || !data.authenticated) {
         setError(data.error ?? 'Gagal masuk. Periksa kembali username dan password.')
         return
       }
-      router.push('/?page=cashier')
+      router.push(data.user?.role === 'kasir_out' ? '/kasir-out' : '/?page=cashier')
       router.refresh()
     } catch {
       setError('Terjadi kesalahan jaringan. Silakan coba lagi.')
@@ -89,7 +89,7 @@ export default function LoginPage() {
         setError(data.error ?? 'Pendaftaran gagal.')
         return
       }
-      setSuccess('Akun berhasil didaftarkan! Silakan masuk menggunakan username dan password Anda.')
+      setSuccess('Akun berhasil didaftarkan. Tunggu pengelola menetapkan role sebelum masuk.')
       setIdentifier(regUsername)
       setLoginPassword('')
       setTab('login')

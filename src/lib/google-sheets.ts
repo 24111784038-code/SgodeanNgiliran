@@ -1,4 +1,5 @@
 import { JWT } from 'google-auth-library'
+import { getSgodeanTariff, TARIFF_EFFECTIVE_AT } from './ticket-tariff'
 
 if (typeof window !== 'undefined') {
   throw new Error('src/lib/google-sheets.ts hanya boleh dijalankan di server.')
@@ -156,21 +157,29 @@ export function isValidTransaction(value: unknown): value is SheetTransactionInp
     return false
   }
 
+  let expectedPrice: number | null
   try {
-    parseTransactionJakartaDateTime(item.timestamp)
+    const { dateKey, timeLabel } = parseTransactionJakartaDateTime(item.timestamp)
+    const timestampMs = Date.parse(`${dateKey}T${timeLabel.replace(' WIB', '')}+07:00`)
+    if (!Number.isFinite(timestampMs)) return false
+    // Keep the recorded tariff for transactions made before the pricing migration.
+    expectedPrice = timestampMs < TARIFF_EFFECTIVE_AT
+      ? rule.unitPrice
+      : getSgodeanTariff(dateKey).price
   } catch {
     return false
   }
 
   return (
+    expectedPrice !== null &&
     item.category === rule.category &&
-    item.unitPrice === rule.unitPrice &&
+    item.unitPrice === expectedPrice &&
     typeof item.quantity === 'number' &&
     Number.isInteger(item.quantity) &&
     item.quantity >= 1 &&
-    item.quantity <= 150 &&
+    item.quantity <= 800 &&
     (item.payment === 'Tunai' || item.payment === 'QRIS') &&
-    item.total === rule.unitPrice * item.quantity &&
+    item.total === expectedPrice * item.quantity &&
     (item.status === 'Valid' || item.status === 'Canceled')
   )
 }

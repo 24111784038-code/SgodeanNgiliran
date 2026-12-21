@@ -1,4 +1,6 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { isCashierRole, type CashierRole } from './cashier-role'
+import { canUseOfflineSession, revokeOfflineSession, type OfflineRef } from './offline-cashier-auth'
 
 if (typeof window !== 'undefined') {
   throw new Error('src/lib/cashier-auth.ts hanya boleh dijalankan di server.')
@@ -11,12 +13,13 @@ const MAX_SESSION_TTL_SECONDS = 86400
 
 export type CashierSessionPayload = {
   sub: 'cashier-admin'
-  role: 'pengelola'
+  role: CashierRole
   username?: string
   name?: string
   iat: number
   exp: number
   jti: string
+  offlineRef?: OfflineRef
 }
 
 // Daftar JTI sesi yang sudah logout sebelum waktu kedaluwarsa (in-memory per instance)
@@ -117,7 +120,7 @@ function signPayload(encodedPayload: string, secret: string): string {
   return createHmac('sha256', secret).update(encodedPayload).digest('base64url')
 }
 
-export function createSessionToken(meta?: { username?: string; name?: string }): {
+export function createSessionToken(meta?: { username?: string; name?: string; role?: CashierRole; offlineRef?: OfflineRef; validUntil?: number }): {
   token: string
   payload: CashierSessionPayload
   maxAgeSeconds: number
@@ -127,16 +130,20 @@ export function createSessionToken(meta?: { username?: string; name?: string }):
     throw new Error('Session secret belum dikonfigurasi.')
   }
 
-  const maxAgeSeconds = getSessionTtlSeconds()
   const nowSeconds = Math.floor(Date.now() / 1000)
+  const maxAgeSeconds = meta?.offlineRef
+    ? Math.min(getSessionTtlSeconds(), Math.floor((meta.validUntil ?? 0) / 1000) - nowSeconds)
+    : getSessionTtlSeconds()
+  if (!Number.isSafeInteger(maxAgeSeconds) || maxAgeSeconds < 1) throw new Error('Validasi offline kedaluwarsa.')
   const payload: CashierSessionPayload = {
     sub: 'cashier-admin',
-    role: 'pengelola',
+    role: meta?.role ?? 'pengelola',
     ...(meta?.username ? { username: meta.username } : {}),
     ...(meta?.name ? { name: meta.name } : {}),
     iat: nowSeconds,
     exp: nowSeconds + maxAgeSeconds,
     jti: randomBytes(16).toString('hex'),
+    ...(meta?.offlineRef ? { offlineRef: meta.offlineRef } : {}),
   }
 
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
@@ -175,7 +182,7 @@ export function verifySessionToken(token: string | undefined | null): CashierSes
 
     if (
       decoded.sub !== 'cashier-admin' ||
-      decoded.role !== 'pengelola' ||
+      !isCashierRole(decoded.role) ||
       typeof decoded.iat !== 'number' ||
       typeof decoded.exp !== 'number' ||
       typeof decoded.jti !== 'string' ||
@@ -194,6 +201,8 @@ export function verifySessionToken(token: string | undefined | null): CashierSes
       return null
     }
 
+    if (decoded.offlineRef && (!decoded.username ||
+      !canUseOfflineSession(decoded.offlineRef, decoded.username, decoded.role, decoded.jti))) return null
     return decoded as CashierSessionPayload
   } catch {
     return null
@@ -205,6 +214,10 @@ export function revokeSessionToken(token: string | undefined | null): void {
   if (!payload) return
   pruneRevokedTokens(Date.now())
   revokedTokens.set(payload.jti, payload.exp * 1000)
+  if (payload.offlineRef) {
+    // Persist logout of offline-issued sessions across local server restarts.
+    revokeOfflineSession(payload.jti, payload.exp * 1000)
+  }
 }
 
 export function readCookieFromRequest(request: Request, cookieName: string): string | null {

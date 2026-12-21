@@ -1,12 +1,17 @@
 'use client'
 
 import Image from 'next/image'
+import SpotlightSection from '@/components/SpotlightSection'
 import { useEffect, useMemo, useState } from 'react'
+import { useLocalEntry } from '@/lib/use-local-entry'
+import { syncCapacityQueue, syncQueueMessage } from '@/lib/capacity-sync-client'
+import { getSgodeanTariff, getTariffDateKey, REGULAR_PRICE, HOLIDAY_PRICE } from '@/lib/ticket-tariff'
 
 type Page =
   | 'home'
   | 'map'
   | 'portal'
+  | 'spotlight'
   | 'gallery'
   | 'capacity'
   | 'facilities'
@@ -25,6 +30,7 @@ type CashierTransaction = {
   total: number
   syncStatus: 'Synced' | 'Pending' | 'Failed'
   syncError?: string
+  localManaged?: true
   status: 'Valid' | 'Canceled'
 }
 
@@ -157,44 +163,54 @@ function Icon({
   )
 }
 
-const gallery = [
+type MemoryGalleryItem = { id: string; name: string; city: string; rating: number; photos: number; image: string; quote: string }
+type MemoryGalleryData = { items: MemoryGalleryItem[]; count: number; average: number | null }
+const emptyMemoryGallery: MemoryGalleryData = { items: [], count: 0, average: null }
+
+// Galeri awal dipertahankan terpisah dari unggahan yang telah dimoderasi.
+const originalGallery: MemoryGalleryItem[] = [
   {
+    id: 'original-1',
     name: 'Ayu',
     city: 'Madiun',
     rating: 5,
-    photos: 4,
+    photos: 1,
     image: '/assets/segodean-real/pool-sign.jpg',
     quote: 'Airnya benar-benar jernih dan segar.',
   },
   {
+    id: 'original-2',
     name: 'Raka',
     city: 'Surabaya',
     rating: 5,
-    photos: 7,
+    photos: 1,
     image: '/assets/segodean-real/spring-tree.jpg',
     quote: 'Tempat terbaik untuk rehat bersama keluarga.',
   },
   {
+    id: 'original-3',
     name: 'Nadia',
     city: 'Magetan',
     rating: 5,
-    photos: 3,
+    photos: 1,
     image: '/assets/segodean-real/signature-drinks.jpg',
     quote: 'Teduh, bersih, dan pelayanannya ramah.',
   },
   {
+    id: 'original-4',
     name: 'Bagas',
     city: 'Ngawi',
     rating: 4,
-    photos: 5,
+    photos: 1,
     image: '/assets/segodean-real/dining-area.jpg',
     quote: 'Suasana pagi di sini sangat menenangkan.',
   },
   {
+    id: 'original-5',
     name: 'Intan',
     city: 'Ponorogo',
     rating: 5,
-    photos: 6,
+    photos: 1,
     image: '/assets/segodean-real/entrance.jpg',
     quote: 'Pasti kembali lagi saat libur berikutnya.',
   },
@@ -260,15 +276,41 @@ function App() {
   const [page, setPage] = useState<Page>('home')
   const [mobileOpen, setMobileOpen] = useState(false)
   const [isAdmin, setIsAdmin] = useState(false)
+  const [isOutCashier, setIsOutCashier] = useState(false)
   const [isLoggingIn, setIsLoggingIn] = useState(false)
   const [roleModal, setRoleModal] = useState(false)
   const [pin, setPin] = useState('')
   const [pinError, setPinError] = useState('')
-  const [visitors, setVisitors] = useState(72)
+  const [visitors, setVisitors] = useState<number | null>(null)
   const [now, setNow] = useState<Date | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
   const [faq, setFaq] = useState<number | null>(0)
   const [galleryFilter, setGalleryFilter] = useState(0)
+  const [memoryGallery, setMemoryGallery] = useState<MemoryGalleryData>(emptyMemoryGallery)
+  const [galleryStatus, setGalleryStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('page') === 'gallery') setPage('gallery')
+  }, [])
+  useEffect(() => {
+    if (page !== 'home' && page !== 'gallery') return
+    let stopped = false
+    let sequence = 0
+    async function refreshGallery() {
+      const id = ++sequence
+      try {
+        const response = await fetch('/api/kenangan', { cache: 'no-store' })
+        if (!response.ok) throw new Error('Galeri tidak tersedia')
+        const data = (await response.json()) as MemoryGalleryData
+        if (!stopped && id === sequence) { setMemoryGallery(data); setGalleryStatus('ready') }
+      } catch {
+        if (!stopped && id === sequence) { setMemoryGallery(emptyMemoryGallery); setGalleryStatus('error') }
+      }
+    }
+    void refreshGallery()
+    const interval = window.setInterval(() => void refreshGallery(), 30000)
+    window.addEventListener('focus', refreshGallery)
+    return () => { stopped = true; window.clearInterval(interval); window.removeEventListener('focus', refreshGallery) }
+  }, [page])
   const [selectedDay, setSelectedDay] = useState('Sab')
   const [mapMode, setMapMode] = useState<'satellite' | 'terrain'>('satellite')
   const [mapScale, setMapScale] = useState(1)
@@ -277,13 +319,30 @@ function App() {
   useEffect(() => {
     setNow(new Date())
     const clock = window.setInterval(() => setNow(new Date()), 1000)
-    const capacity = window.setInterval(() => {
-      setVisitors((value) => Math.max(56, Math.min(98, value + (Math.random() > 0.5 ? 1 : -1))))
-    }, 6500)
     return () => {
       window.clearInterval(clock)
-      window.clearInterval(capacity)
     }
+  }, [])
+
+  useEffect(() => {
+    let stopped = false
+    let seq = 0
+    async function refreshCapacity() {
+      const requestId = ++seq
+      try {
+        const response = await fetch('/api/capacity', { cache: 'no-store' })
+        const data = (await response.json()) as { localConnected?: boolean; snapshot?: { inside: number } | null }
+        const inside = data.snapshot?.inside
+        if (!stopped && requestId === seq) {
+          setVisitors(response.ok && data.localConnected && typeof inside === 'number' && Number.isInteger(inside) && inside >= 0 && inside <= 800 ? inside : null)
+        }
+      } catch {
+        if (!stopped && requestId === seq) setVisitors(null)
+      }
+    }
+    void refreshCapacity()
+    const timer = window.setInterval(() => void refreshCapacity(), 5000)
+    return () => { stopped = true; window.clearInterval(timer) }
   }, [])
 
   useEffect(() => {
@@ -293,9 +352,17 @@ function App() {
           credentials: 'same-origin',
         })
         if (!response.ok) return
-        const result = (await response.json()) as { authenticated?: boolean }
+        const result = (await response.json()) as { authenticated?: boolean; role?: string }
         const authenticated = result.authenticated === true
-        setIsAdmin(authenticated)
+        const outSession = authenticated && result.role === 'kasir_out'
+        setIsOutCashier(outSession)
+        setIsAdmin(authenticated && !outSession)
+        if (outSession) {
+          if (new URLSearchParams(window.location.search).get('page') === 'cashier') {
+            window.location.replace('/kasir-out')
+          }
+          return
+        }
         if (authenticated && new URLSearchParams(window.location.search).get('page') === 'cashier') {
           setPage('cashier')
         }
@@ -324,6 +391,10 @@ function App() {
     : '--.--.--'
 
   const go = (target: Page) => {
+    if (target === 'cashier' && isOutCashier) {
+      window.location.href = '/kasir-out'
+      return
+    }
     if (target === 'cashier' && !isAdmin) {
       window.location.href = '/login'
       return
@@ -393,8 +464,8 @@ function App() {
   }
 
   const filteredGallery = useMemo(
-    () => (galleryFilter ? gallery.filter((item) => item.rating === galleryFilter) : gallery),
-    [galleryFilter],
+    () => (galleryFilter ? memoryGallery.items.filter((item) => item.rating === galleryFilter) : memoryGallery.items),
+    [galleryFilter, memoryGallery.items],
   )
 
   return (
@@ -410,7 +481,9 @@ function App() {
           setMobileOpen={setMobileOpen}
           go={go}
           toggleRole={() => {
-            if (isAdmin) {
+            if (isOutCashier) {
+              window.location.href = '/kasir-out'
+            } else if (isAdmin) {
               void logout()
             } else {
               window.location.href = '/login'
@@ -421,7 +494,7 @@ function App() {
 
       <main>
         {page === 'home' && (
-          <HomePage visitors={visitors} date={date} time={time} go={go} notify={notify} />
+          <HomePage visitors={visitors} date={date} time={time} go={go} notify={notify} memories={memoryGallery.items} galleryStatus={galleryStatus} />
         )}
         {page === 'map' && (
           <MapPage
@@ -434,13 +507,15 @@ function App() {
           />
         )}
         {page === 'portal' && <PortalPage go={go} />}
+        {page === 'spotlight' && <SpotlightSection standalone />}
         {page === 'gallery' && (
           <GalleryPage
             items={filteredGallery}
+            stats={memoryGallery}
+            galleryStatus={galleryStatus}
             filter={galleryFilter}
             setFilter={setGalleryFilter}
             go={go}
-            notify={notify}
           />
         )}
         {page === 'capacity' && (
@@ -591,7 +666,7 @@ function GlobalNavigation({
   toggleRole,
 }: {
   page: Page
-  visitors: number
+  visitors: number | null
   date: string
   time: string
   isAdmin: boolean
@@ -605,6 +680,7 @@ function GlobalNavigation({
     ['portal', 'Pesona Sgodean'],
     ['capacity', 'Informasi Kolam'],
     ['pricing', 'Harga Tiket'],
+    ['spotlight', 'Jelajahi Ngiliran'],
     ['gallery', 'Ulasan Pengunjung'],
     ['map', 'Informasi Lokasi'],
   ]
@@ -618,7 +694,7 @@ function GlobalNavigation({
               <Icon name="chart" size={16} />
             </span>
             <span className="hidden text-left sm:block">
-              <span className="block font-display text-[11px] font-bold">SGODEAN DSS</span>
+              <span className="block font-display text-[11px] font-bold">SGODEAN NGILIRAN DSS.</span>
               <span className="mt-0.5 flex items-center gap-1 text-[8px] text-[#b7c4a8]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#b7c4a8]" /> Sistem Terhubung
               </span>
@@ -637,7 +713,7 @@ function GlobalNavigation({
                 onClick={() => go(target as Page)}
                 className={`flex items-center gap-2 rounded-lg px-3 py-2 text-[9px] font-bold transition ${
                   (target === 'home' &&
-                    (['home', 'map', 'portal', 'gallery', 'pricing'] as Page[]).includes(page)) ||
+                    (['home', 'map', 'portal', 'gallery', 'pricing', 'spotlight'] as Page[]).includes(page)) ||
                   page === target
                     ? 'bg-[#526b56] text-white'
                     : 'text-white/55 hover:bg-white/7 hover:text-white'
@@ -685,7 +761,7 @@ function GlobalNavigation({
             </span>
           </button>
 
-          <nav className="hidden items-center gap-6 xl:flex">
+          <nav className="hidden items-center gap-3 xl:flex 2xl:gap-6">
             {publicLinks.map(([target, label]) => (
               <button
                 key={target}
@@ -703,7 +779,7 @@ function GlobalNavigation({
               className="btn-3d-emerald hidden items-center gap-2 rounded-xl px-4 py-2.5 text-[10px] font-bold text-white sm:flex"
             >
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#b7c4a8]" />
-              Cek Ketersediaan • {150 - visitors} Sisa
+              Cek Ketersediaan • {visitors === null ? 'Belum tersedia' : `${800 - visitors} Sisa`}
             </button>
             <button
               onClick={() => setMobileOpen((value) => !value)}
@@ -751,7 +827,7 @@ function GlobalNavigation({
               className="btn-3d-light flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-xs font-bold text-[#526b56] sm:hidden"
             >
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#526b56]" />
-              Cek Ketersediaan • {150 - visitors} Sisa
+              Cek Ketersediaan • {visitors === null ? 'Belum tersedia' : `${800 - visitors} Sisa`}
             </button>
             {isAdmin && (
               <button
@@ -775,8 +851,12 @@ function HomePage({
   time,
   go,
   notify,
+  memories,
+  galleryStatus,
 }: {
-  visitors: number
+  memories: MemoryGalleryItem[]
+  galleryStatus: 'loading' | 'ready' | 'error'
+  visitors: number | null
   date: string
   time: string
   go: (page: Page) => void
@@ -799,7 +879,7 @@ function HomePage({
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-[#e9e5d8]">
               <Icon name="leaf" size={14} />
-              Mata air alami • Panekan, Magetan
+              Sgodean Ngiliran • Panekan, Magetan
             </span>
             <span className="hidden items-center gap-2 rounded-full border border-white/20 bg-black/15 px-4 py-2 text-[10px] font-semibold text-white/70 backdrop-blur-md sm:flex">
               <Icon name="calendar" size={13} />
@@ -846,22 +926,22 @@ function HomePage({
             >
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-[0.17em] text-white/45">
-                  Kapasitas saat ini
+                  Kapasitas aktual
                 </span>
                 <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#b7c4a8]" />
               </div>
               <p className="mt-5 font-display text-4xl font-bold">
-                {visitors}
-                <span className="text-lg text-white/35"> / 150</span>
+                {visitors ?? '—'}
+                <span className="text-lg text-white/35"> / 800</span>
               </p>
               <div className="mt-5 h-1.5 overflow-hidden rounded-full bg-white/10">
                 <div
                   className="h-full rounded-full bg-[#b7c4a8]"
-                  style={{ width: `${(visitors / 150) * 100}%` }}
+                  style={{ width: `${((visitors ?? 0) / 800) * 100}%` }}
                 />
               </div>
               <div className="mt-5 flex items-center justify-between border-t border-white/10 pt-4 text-[10px]">
-                <span className="font-bold text-[#b7c4a8]">Masih nyaman dikunjungi</span>
+                <span className="font-bold text-[#b7c4a8]">{visitors === null ? 'Data belum tersedia' : visitors >= 800 ? 'Kapasitas penuh' : 'Masih tersedia'}</span>
                 <Icon name="arrow" size={14} />
               </div>
             </button>
@@ -932,6 +1012,8 @@ function HomePage({
         </div>
       </section>
 
+      <SpotlightSection />
+
       <section className="bg-[#f7f6f0] px-5 py-24 sm:px-8 lg:px-14 lg:py-36">
         <div className="mx-auto max-w-[1400px]">
           <div className="grid gap-10 lg:grid-cols-[.8fr_1.2fr] lg:gap-20">
@@ -981,16 +1063,16 @@ function HomePage({
                 {
                   page: 'capacity' as Page,
                   icon: 'chart' as IconName,
-                  label: 'Kapasitas Live',
-                  value: `${150 - visitors} kuota tersisa`,
+                  label: 'Kapasitas aktual',
+                  value: visitors === null ? 'Data belum tersedia' : `${800 - visitors} kuota tersisa`,
                   copy: 'Lihat kepadatan dan rekomendasi waktu kunjungan.',
                 },
                 {
                   page: 'pricing' as Page,
                   icon: 'ticket' as IconName,
                   label: 'Tarif Tiket',
-                  value: 'Mulai Rp10.000',
-                  copy: 'Harga transparan untuk anak, dewasa, dan rombongan.',
+                  value: 'Mulai Rp5.000',
+                  copy: 'Tarif berdasarkan hari kunjungan, sama untuk semua usia.',
                 },
                 {
                   page: 'service' as Page,
@@ -1040,14 +1122,21 @@ function HomePage({
               Foto dan ulasan pilihan dari wisatawan yang menikmati kesejukan Sgodean.
             </p>
           </div>
-          <div className="mt-16 grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-8 lg:grid-cols-5">
-            {gallery.map((item) => (
-              <GalleryCircle key={item.name} item={item} />
+          <h3 className="mt-12 font-display text-lg font-semibold">Galeri awal Sgodean</h3>
+          <p className="mt-1 text-xs text-[#526b56]">Konten pilihan dari galeri awal website.</p>
+          <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-8 lg:grid-cols-5">
+            {originalGallery.map((item) => <GalleryCircle key={item.id} item={item} />)}
+          </div>
+          <h3 className="mt-10 font-display text-lg font-semibold">Kenangan terbaru dari pengunjung</h3>
+          <div className="mt-5 grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-8 lg:grid-cols-5">
+            {memories.slice(0, 5).map((item) => (
+              <GalleryCircle key={item.id} item={item} />
             ))}
+            {memories.length === 0 && <p className="col-span-full rounded-2xl bg-[#f7f6f0] p-6 text-sm text-[#526b56]">{galleryStatus === 'loading' ? 'Memuat kenangan…' : galleryStatus === 'error' ? 'Galeri belum tersedia. Silakan muat ulang.' : 'Belum ada kenangan yang disetujui. Bagikan kenangan pertamamu!'}</p>}
           </div>
           <div className="mt-14 flex flex-wrap gap-3">
             <button
-              onClick={() => notify('Form unggah kenangan siap digunakan.')}
+              onClick={() => window.location.assign('/unggah-kenangan')}
               className="btn-3d-emerald rounded-full px-6 py-3 text-xs font-bold text-white"
             >
               <span className="flex items-center gap-2">
@@ -1090,7 +1179,7 @@ function HomePage({
           </div>
           <div className="mt-14 flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
             <p className="max-w-xl text-lg text-white/60">
-              Sgodean buka setiap hari, pukul 07.00–17.00 WIB.
+              Sgodean Ngiliran buka pukul 07.00–17.00 WIB, kecuali Jumat Pahing (tutup).
             </p>
             <button
               onClick={() => go('capacity')}
@@ -1119,7 +1208,7 @@ function InfoGlass({ label, value, icon }: { label: string; value: string; icon:
   )
 }
 
-function GalleryCircle({ item }: { item: (typeof gallery)[number] }) {
+function GalleryCircle({ item }: { item: MemoryGalleryItem }) {
   const [isOpen, setIsOpen] = useState(false)
 
   useEffect(() => {
@@ -1158,7 +1247,7 @@ function GalleryCircle({ item }: { item: (typeof gallery)[number] }) {
             </span>
           </div>
           <span className="absolute bottom-2 right-2 rounded-full bg-[#526b56]/85 px-2 py-1 text-[9px] font-bold text-white backdrop-blur">
-            +{item.photos} Foto
+            {item.photos} Foto
           </span>
         </div>
         <div className="mt-4 flex gap-0.5 text-[#d97706]">
@@ -1213,7 +1302,7 @@ function GalleryCircle({ item }: { item: (typeof gallery)[number] }) {
                 </blockquote>
                 <div className="mt-8 border-t border-[#e9e5d8] pt-6">
                   <p className="font-display text-base font-bold">{item.name}</p>
-                  <p className="mt-1 text-xs text-[#526b56]">Pengunjung dari {item.city}</p>
+                  <p className="mt-1 text-xs text-[#526b56]">{item.city ? 'Pengunjung dari ' + item.city : 'Pengunjung Sgodean'}</p>
                 </div>
               </div>
               <div className="mt-10 rounded-2xl bg-[#e9e5d8] p-4">
@@ -1248,7 +1337,7 @@ function MapPage({
   setScale,
 }: {
   go: (page: Page) => void
-  visitors: number
+  visitors: number | null
   mapMode: 'satellite' | 'terrain'
   setMapMode: (mode: 'satellite' | 'terrain') => void
   scale: number
@@ -1327,7 +1416,7 @@ function MapPage({
               7°37&apos;48.2&quot;S 111°16&apos;24.6&quot;E
             </p>
             <div className="mt-4 rounded-lg bg-[#e9e5d8] px-3 py-2 text-xs font-bold text-[#526b56]">
-              ● Sisa Kuota Live: {150 - visitors} Orang
+              ● Sisa Kuota: {visitors === null ? 'Belum tersedia' : `${800 - visitors} Orang`}
             </div>
             <a
               href="https://www.google.com/maps/dir/?api=1&destination=-7.630056,111.2735"
@@ -1419,17 +1508,21 @@ function PortalPage({ go }: { go: (page: Page) => void }) {
 
 function GalleryPage({
   items,
+  stats,
+  galleryStatus,
   filter,
   setFilter,
   go,
-  notify,
 }: {
-  items: typeof gallery
+  items: MemoryGalleryItem[]
+  stats: MemoryGalleryData
+  galleryStatus: 'loading' | 'ready' | 'error'
   filter: number
   setFilter: (value: number) => void
   go: (page: Page) => void
-  notify: (message: string) => void
 }) {
+  const [visible, setVisible] = useState(20)
+  useEffect(() => setVisible(20), [filter])
   return (
     <section className="relative min-h-[calc(100vh-105px)] overflow-hidden bg-[#f7f6f0] px-5 py-10 md:px-10 lg:px-20">
       <div className="pointer-events-none absolute -left-20 top-40 h-64 w-64 rounded-full border border-[#879b83]/25" />
@@ -1449,15 +1542,15 @@ function GalleryPage({
         </div>
         <div className="mx-auto mt-7 flex max-w-4xl flex-col items-center justify-between gap-6 rounded-2xl border border-[#b7c4a8] bg-[#e9e5d8] p-6 shadow-[0_10px_30px_rgba(82,107,86,.08)] sm:flex-row">
           <div className="flex items-center gap-3">
-            <span className="font-display text-4xl font-bold text-[#303a32]">4.8</span>
+            <span className="font-display text-4xl font-bold text-[#303a32]">{stats.average === null ? "—" : stats.average.toFixed(1)}</span>
             <div>
               <div className="flex text-[#d97706]">
                 {Array.from({ length: 5 }).map((_, i) => (
-                  <Icon key={i} name="star" size={13} className="fill-current" />
+                  <Icon key={i} name="star" size={13} className={i < Math.round(stats.average ?? 0) ? 'fill-current' : 'text-[#b7c4a8]'} />
                 ))}
               </div>
               <p className="mt-1 text-[10px] font-medium text-[#526b56]">
-                126 ulasan terverifikasi
+                {stats.count} ulasan disetujui
               </p>
             </div>
           </div>
@@ -1473,20 +1566,28 @@ function GalleryPage({
             ))}
           </div>
         </div>
-        <div className="mt-16 grid grid-cols-2 gap-x-4 gap-y-10 sm:grid-cols-3 sm:gap-x-8 sm:gap-y-14 lg:grid-cols-5">
-          {items.map((item) => (
-            <GalleryCircle key={item.name} item={item} />
+        <h2 className="mt-12 font-display text-xl font-semibold">Galeri awal Sgodean</h2>
+        <p className="mt-1 text-xs text-[#526b56]">Konten awal website, terpisah dari ulasan baru yang disetujui.</p>
+        <div className="mt-5 grid grid-cols-2 gap-x-4 gap-y-10 sm:grid-cols-3 sm:gap-x-8 sm:gap-y-14 lg:grid-cols-5">
+          {originalGallery.filter(item => !filter || item.rating === filter).map(item => <GalleryCircle key={item.id} item={item} />)}
+          {!originalGallery.some(item => !filter || item.rating === filter) && <p className="col-span-full text-sm text-[#526b56]">Tidak ada konten awal dengan rating ini.</p>}
+        </div>
+        <h2 className="mt-10 font-display text-xl font-semibold">Kenangan terbaru dari pengunjung</h2>
+        <div className="mt-5 grid grid-cols-2 gap-x-4 gap-y-10 sm:grid-cols-3 sm:gap-x-8 sm:gap-y-14 lg:grid-cols-5">
+          {items.slice(0, visible).map((item) => (
+            <GalleryCircle key={item.id} item={item} />
           ))}
+          {items.length === 0 && <p className="col-span-full rounded-2xl bg-white p-6 text-center text-sm text-[#526b56]">{galleryStatus === 'loading' ? 'Memuat kenangan…' : galleryStatus === 'error' ? 'Galeri belum tersedia. Silakan muat ulang.' : filter ? 'Belum ada ulasan dengan rating ini.' : 'Belum ada kenangan yang disetujui.'}</p>}
         </div>
         <div className="mt-16 flex flex-wrap justify-center gap-3 border-t border-[#e9e5d8] pt-10 text-center">
-          <button
-            onClick={() => notify('Semua ulasan pengunjung yang tersedia sudah ditampilkan.')}
+          {visible < items.length && <button
+            onClick={() => setVisible(n => n + 20)}
             className="btn-3d-light rounded-xl px-7 py-3 text-xs font-bold text-[#526b56]"
           >
             Muat Lebih Banyak
-          </button>
+          </button>}
           <button
-            onClick={() => notify('Form unggah kenangan siap digunakan.')}
+            onClick={() => window.location.assign('/unggah-kenangan')}
             className="btn-3d-emerald rounded-xl px-7 py-3 text-xs font-bold text-white"
           >
             <span className="flex items-center gap-2">
@@ -1506,7 +1607,7 @@ function CapacityPage({
   setDay,
   go,
 }: {
-  visitors: number
+  visitors: number | null
   day: string
   setDay: (day: string) => void
   go: (page: Page) => void
@@ -1523,25 +1624,25 @@ function CapacityPage({
   return (
     <SubPageShell
       go={go}
-      badge="Analitik Kapasitas Live (DSS)"
+      badge="Analitik Kapasitas aktual"
       title="Kapasitas & Prediksi Kunjungan"
     >
       <div className="grid gap-5 md:grid-cols-3">
         <MetricCard
           label="Pengunjung di Dalam"
-          value={`${visitors}`}
-          sub="orang saat ini"
+          value={visitors === null ? '—' : String(visitors)}
+          sub={visitors === null ? 'menunggu server lokal' : 'tercatat server lokal'}
           icon="users"
         />
         <MetricCard
           label="Sisa Kuota"
-          value={`${150 - visitors}`}
-          sub="dari kapasitas 150"
+          value={visitors === null ? '—' : String(800 - visitors)}
+          sub="dari kapasitas 800"
           icon="chart"
         />
         <MetricCard
           label="Status DSS"
-          value="Nyaman"
+          value={visitors === null ? 'Belum tersedia' : visitors >= 800 ? 'Penuh' : 'Tersedia'}
           sub="rekomendasi kunjungan"
           icon="shield"
           accent
@@ -1556,7 +1657,7 @@ function CapacityPage({
               </p>
               <h2 className="mt-1 font-display text-lg font-bold">Hari Ramai & Sepi</h2>
             </div>
-            <span className="soft-badge">Live DSS</span>
+            <span className="soft-badge">Prediksi simulasi</span>
           </div>
           <div className="mt-8 flex h-56 items-end gap-1.5 sm:gap-3">
             {days.map(([name, value]) => (
@@ -1577,7 +1678,7 @@ function CapacityPage({
         </div>
         <div className="dark-banner-3d rounded-2xl p-6 text-white">
           <p className="text-[10px] font-bold uppercase tracking-wider text-[#b7c4a8]">
-            Rekomendasi Sistem
+            Contoh rekomendasi (simulasi)
           </p>
           <h2 className="mt-3 font-display text-2xl font-bold">
             {day === 'Sab' || day === 'Min' ? 'Datang lebih pagi' : 'Waktu kunjungan ideal'}
@@ -1588,7 +1689,7 @@ function CapacityPage({
               : 'Kepadatan relatif rendah sepanjang hari. Waktu terbaik antara 08.00–13.00 WIB.'}
           </p>
           <div className="mt-8 rounded-xl bg-white/8 p-4">
-            <p className="text-[10px] text-white/40">Prediksi untuk hari terpilih</p>
+            <p className="text-[10px] text-white/40">Contoh prediksi untuk hari terpilih</p>
             <p className="mt-1 font-display text-2xl font-bold">{day}</p>
           </div>
         </div>
@@ -1636,25 +1737,26 @@ function PricingPage({
   go: (page: Page) => void
   notify: (message: string) => void
 }) {
+  const todayTariff = getSgodeanTariff(getTariffDateKey(new Date()))
   const prices = [
     {
-      name: 'Dewasa',
-      price: 'Rp 15.000',
-      sub: 'Per orang',
+      name: 'Hari Biasa',
+      price: `Rp ${REGULAR_PRICE.toLocaleString('id-ID')}`,
+      sub: 'Senin–Jumat, kecuali hari libur dan Jumat Pahing',
       icon: 'users' as IconName,
       tone: 'bg-white',
     },
     {
-      name: 'Anak-anak',
-      price: 'Rp 10.000',
-      sub: 'Usia 3–12 tahun',
-      icon: 'star' as IconName,
+      name: 'Akhir Pekan & Libur',
+      price: `Rp ${HOLIDAY_PRICE.toLocaleString('id-ID')}`,
+      sub: 'Sabtu, Minggu, hari libur nasional dan cuti bersama',
+      icon: 'calendar' as IconName,
       tone: 'bg-[#f0eee6]',
     },
     {
-      name: 'Rombongan',
-      price: 'Rp 13.000',
-      sub: 'Minimal 20 orang',
+      name: 'Jumat Pahing',
+      price: 'Tutup',
+      sub: 'Tidak ada penjualan tiket',
       icon: 'shield' as IconName,
       tone: 'bg-[#dfe6dc]',
     },
@@ -1684,8 +1786,10 @@ function PricingPage({
             Sehari yang segar, dengan harga yang bersahabat.
           </h2>
           <p className="mt-4 max-w-xl text-sm leading-6 text-white/75">
-            Pilih kategori tiket sesuai kebutuhan dan nikmati mata air alami bersama keluarga maupun
-            rombongan.
+            Harga tiket per orang sama untuk semua usia. Tarif hari ini: {todayTariff.price === null
+              ? todayTariff.label
+              : `Rp ${todayTariff.price.toLocaleString('id-ID')} (${todayTariff.label})`}.
+            Jam operasional 07.00–17.00 WIB; tutup setiap Jumat Pahing.
           </p>
         </div>
         <span className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full border border-white/20" />
@@ -1701,7 +1805,7 @@ function PricingPage({
           >
             {index === 2 && (
               <span className="absolute right-4 top-4 rounded-full bg-[#526b56] px-2.5 py-1 text-[8px] font-bold uppercase tracking-wider text-white">
-                Pilihan Rombongan
+                Jadwal tutup
               </span>
             )}
             <span className="grid h-11 w-11 place-items-center rounded-xl bg-[#526b56] text-white">
@@ -1713,14 +1817,15 @@ function PricingPage({
             <p className="mt-3 font-display text-3xl font-bold text-[#303a32]">{item.price}</p>
             <p className="mt-2 text-xs text-[#526b56]">{item.sub}</p>
             <button
-              onClick={() => notify(`Tiket ${item.name} dipilih.`)}
-              className={`mt-8 w-full rounded-xl px-4 py-3 text-xs font-bold ${
+              onClick={() => notify(`${item.name}: ${item.price} per orang.`)}
+              disabled={index === 2}
+              className={`mt-8 w-full rounded-xl px-4 py-3 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-60 ${
                 index === 2
                   ? 'btn-3d-emerald text-white'
                   : 'border border-[#879b83] bg-[#f7f6f0] text-[#526b56]'
               }`}
             >
-              Pilih Tiket
+              {index === 2 ? 'Tidak beroperasi' : 'Lihat tarif'}
             </button>
           </div>
         ))}
@@ -1833,16 +1938,17 @@ function CashierPage({
 }: {
   go: (page: Page) => void
   isAdmin: boolean
-  visitors: number
-  setVisitors: React.Dispatch<React.SetStateAction<number>>
+  visitors: number | null
+  setVisitors: React.Dispatch<React.SetStateAction<number | null>>
   requestAdmin: () => void
   onLogout: () => void
   onSessionExpired: () => void
   notify: (message: string) => void
 }) {
+  const tariff = getSgodeanTariff(getTariffDateKey(new Date()))
   const tickets = [
-    { id: 'TKT-001', name: 'Dewasa', price: 15000, active: true },
-    { id: 'TKT-002', name: 'Anak-anak', price: 10000, active: true },
+    { id: 'TKT-001', name: 'Dewasa', price: tariff.price ?? 0, active: true },
+    { id: 'TKT-002', name: 'Anak-anak', price: tariff.price ?? 0, active: true },
   ]
   const [activeTab, setActiveTab] = useState<'overview' | 'new' | 'history' | 'sync'>('new')
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -1856,6 +1962,7 @@ function CashierPage({
   const [isSyncing, setIsSyncing] = useState(false)
   const [search, setSearch] = useState('')
   const [receipt, setReceipt] = useState<CashierTransaction | null>(null)
+  const localEntry = useLocalEntry()
   const [transactions, setTransactions] = useState<CashierTransaction[]>(() => {
     if (typeof window === 'undefined') return []
     const saved = window.localStorage.getItem('segodean-pos-transactions')
@@ -1866,37 +1973,50 @@ function CashierPage({
         return []
       }
     }
-    return [
-      {
-        id: 'TRX-20261208-002',
-        timestamp: '2026-12-08 10:36:18 WIB',
-        ticketId: 'TKT-002',
-        category: 'Anak-anak',
-        unitPrice: 10000,
-        quantity: 4,
-        payment: 'Tunai',
-        total: 40000,
-        syncStatus: 'Synced',
-        status: 'Valid',
-      },
-      {
-        id: 'TRX-20261208-001',
-        timestamp: '2026-12-08 09:18:04 WIB',
-        ticketId: 'TKT-001',
-        category: 'Dewasa',
-        unitPrice: 15000,
-        quantity: 3,
-        payment: 'QRIS',
-        total: 45000,
-        syncStatus: 'Synced',
-        status: 'Valid',
-      },
-    ]
+    return []
   })
 
   useEffect(() => {
     window.localStorage.setItem('segodean-pos-transactions', JSON.stringify(transactions))
   }, [transactions])
+
+  useEffect(() => {
+    setTransactions(current => {
+      const fresh = localEntry.tickets
+      const ids = new Set(fresh.map(item => item.id))
+      const merged = [...fresh, ...current.filter(item => !ids.has(item.id))]
+      return JSON.stringify(current) === JSON.stringify(merged) ? current : merged
+    })
+    setReceipt(current => {
+      if (!current) return current
+      const fresh = localEntry.tickets.find(item => item.id === current.id)
+      return fresh ? (fresh.status === 'Canceled' ? null : fresh) : current
+    })
+  }, [localEntry.tickets])
+
+  useEffect(() => {
+    if (!isAdmin || manualOffline) return
+    let active = true
+    async function autoSync() {
+      try {
+        const result = await syncCapacityQueue()
+        if (!active) return
+        if (result.status === 'ok') {
+          setApiConnected(true)
+          setConnectionError('')
+          void localEntry.refresh()
+        } else if (result.status === 'pending') {
+          setApiConnected(false)
+          setConnectionError(result.error || 'Google Sheets belum terhubung.')
+        }
+      } catch {
+        if (active) setApiConnected(false)
+      }
+    }
+    void autoSync()
+    const timer = window.setInterval(() => void autoSync(), 30000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [isAdmin, manualOffline, localEntry.refresh])
 
   const checkConnection = async (showFeedback = false) => {
     if (!isAdmin) {
@@ -1952,7 +2072,7 @@ function CashierPage({
 
   const isOnline = !manualOffline && apiConnected !== false
   const selectedTicket = tickets.find((ticket) => ticket.id === selectedTicketId)
-  const remaining = Math.max(0, 150 - visitors)
+  const remaining = visitors === null ? 0 : Math.max(0, 800 - visitors)
   const total = (selectedTicket?.price ?? 0) * quantity
   const validTransactions = transactions.filter((transaction) => transaction.status === 'Valid')
   const revenue = validTransactions.reduce((sum, transaction) => sum + transaction.total, 0)
@@ -1984,16 +2104,6 @@ function CashierPage({
       currency: 'IDR',
       maximumFractionDigits: 0,
     }).format(value)
-
-  const nextTransactionId = (dateCompact: string) => {
-    const prefix = `TRX-${dateCompact}-`
-    const maxSeq = transactions.reduce((max, transaction) => {
-      if (!transaction.id.startsWith(prefix)) return max
-      const seq = Number.parseInt(transaction.id.slice(prefix.length), 10)
-      return Number.isFinite(seq) ? Math.max(max, seq) : max
-    }, 0)
-    return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`
-  }
 
   const syncTransactions = async (items: CashierTransaction[]) => {
     const response = await fetch('/api/google-sheets', {
@@ -2054,62 +2164,59 @@ function CashierPage({
     )
   }
 
-  const saveTransaction = async () => {
-    if (!isAdmin) {
-      requestAdmin()
-      return
-    }
-    if (!selectedTicket) {
-      notify('Kategori tiket wajib dipilih.')
-      return
-    }
-    if (quantity < 1) {
-      notify('Jumlah pembelian minimal 1.')
-      return
-    }
-    if (!payment) {
-      notify('Metode pembayaran wajib dipilih.')
-      return
-    }
-    if (quantity > remaining) {
-      notify(`Jumlah pembelian melebihi sisa kuota. Tersedia ${remaining} pengunjung.`)
-      return
-    }
-    const { dateCompact, timestamp } = getJakartaParts(new Date())
-    const transaction: CashierTransaction = {
-      id: nextTransactionId(dateCompact),
-      timestamp,
-      ticketId: selectedTicket.id,
-      category: selectedTicket.name,
-      unitPrice: selectedTicket.price,
-      quantity,
-      payment,
-      total,
-      syncStatus: 'Pending',
-      status: 'Valid',
-    }
-    setTransactions((current) => [transaction, ...current])
-    setVisitors((current) => Math.min(150, current + quantity))
-    setReceipt(transaction)
+  const acceptLocalSale = (result: Awaited<ReturnType<typeof localEntry.submit>>) => {
+    const transaction = result.transaction
+    setTransactions(current => [transaction, ...current.filter(item => item.id !== transaction.id)])
+    setVisitors(result.snapshot?.inside ?? null)
+    if (transaction.status === 'Valid') setReceipt(transaction)
     setSelectedTicketId('')
     setQuantity(1)
     setPayment('')
+    notify(transaction.status === 'Valid' ? 'Transaksi tersimpan di server lokal. Menunggu sinkronisasi Google Sheets.' : 'Transaksi ini sudah dibatalkan; periksa riwayat.')
+    if (!manualOffline) {
+      void syncCapacityQueue().then(result => {
+        if (result.status === 'ok') {
+          setApiConnected(true)
+          setConnectionError('')
+          void localEntry.refresh()
+        } else if (result.status === 'pending') {
+          setApiConnected(false)
+          setConnectionError(result.error || 'Google Sheets belum terhubung.')
+        }
+      }).catch(() => setApiConnected(false))
+    }
+  }
 
-    if (manualOffline) {
-      notify('Transaksi disimpan lokal (menunggu sinkronisasi).')
+  const saveTransaction = async () => {
+    if (!isAdmin) { requestAdmin(); return }
+    if (!localEntry.connected || visitors === null || localEntry.pending) {
+      notify('Server kapasitas belum siap atau ada transaksi tertunda.')
       return
     }
-
-    try {
-      const syncedIds = await syncTransactions([transaction])
-      markSynced(syncedIds)
-      notify('Transaksi tersimpan dan berhasil disinkronkan ke Google Sheets.')
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Sinkronisasi ke Google Sheets gagal.'
-      markFailed(new Set([transaction.id]), message)
-      notify(`Sinkronisasi gagal: ${message} Data tetap tersimpan lokal.`)
+    if (!selectedTicket || !payment || !Number.isInteger(quantity) || quantity < 1) {
+      notify('Pilih kategori, jumlah tiket, dan metode pembayaran.')
+      return
     }
+    if (quantity > remaining) {
+      notify(`Jumlah tiket melebihi sisa kuota: ${remaining} orang.`)
+      return
+    }
+    if (tariff.price === null || selectedTicket.price !== tariff.price) {
+      notify('Periksa tarif tiket kembali.')
+      return
+    }
+    try {
+      acceptLocalSale(await localEntry.submit({
+        ticketId: selectedTicket.id, quantity, payment, expectedPrice: selectedTicket.price,
+      }))
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Transaksi belum dikonfirmasi.')
+    }
+  }
+
+  const retryLocalSale = async () => {
+    try { acceptLocalSale(await localEntry.submit()) }
+    catch (error) { notify(error instanceof Error ? error.message : 'Transaksi belum dikonfirmasi.') }
   }
 
   const cancelTransaction = async (id: string) => {
@@ -2119,6 +2226,19 @@ function CashierPage({
     }
     const target = transactions.find((transaction) => transaction.id === id)
     if (!target || target.status === 'Canceled') return
+    if (target.localManaged) {
+      if (!window.confirm('Batalkan pembayaran tiket ini? Kapasitas tidak berubah otomatis; catat pengunjung yang keluar melalui Kasir OUT.')) return
+      try {
+        const canceled = await localEntry.cancel(id)
+        setTransactions(current => current.map(item => item.id === id ? canceled : item))
+        setReceipt(current => current?.id === id ? null : current)
+        notify('Pembatalan pembayaran tersimpan. Kuota mengikuti kondisi pengunjung aktual.')
+        if (!manualOffline) void syncCapacityQueue().then(() => localEntry.refresh()).catch(() => {})
+      } catch (error) {
+        notify(error instanceof Error ? error.message : 'Pembatalan belum dikonfirmasi.')
+      }
+      return
+    }
     const canceledTransaction: CashierTransaction = {
       ...target,
       status: 'Canceled',
@@ -2128,7 +2248,6 @@ function CashierPage({
     setTransactions((current) =>
       current.map((transaction) => (transaction.id === id ? canceledTransaction : transaction)),
     )
-    setVisitors((current) => Math.max(0, current - target.quantity))
 
     if (manualOffline) {
       notify(`Transaksi ${id} dibatalkan dan menunggu sinkronisasi.`)
@@ -2156,23 +2275,32 @@ function CashierPage({
       notify('Matikan Mode Offline terlebih dahulu untuk menyinkronkan antrean.')
       return
     }
-    if (items.length === 0 || isSyncing) return
-
+    if (isSyncing) return
+    const legacyItems = items.filter(item => !item.localManaged)
+    const targetIds = new Set(legacyItems.map(item => item.id))
     setIsSyncing(true)
-    const targetIds = new Set(items.map((item) => item.id))
     try {
-      let totalSynced = 0
-      for (let i = 0; i < items.length; i += 100) {
-        const chunk = items.slice(i, i + 100)
-        const syncedIds = await syncTransactions(chunk)
-        markSynced(syncedIds)
-        totalSynced += syncedIds.size
+      const local = await syncCapacityQueue()
+      await localEntry.refresh()
+      if (local.status === 'pending') {
+        setApiConnected(false)
+        setConnectionError(local.error || 'Google Sheets belum terhubung.')
+      } else if (local.status === 'ok') {
+        setApiConnected(true)
+        setConnectionError('')
       }
-      notify(`${totalSynced} transaksi berhasil disinkronkan ke Semua Transaksi & tab harian.`)
+      let legacySynced = 0
+      if (local.status === 'ok' || local.status === 'idle') {
+        for (let i = 0; i < legacyItems.length; i += 100) {
+          const syncedIds = await syncTransactions(legacyItems.slice(i, i + 100))
+          markSynced(syncedIds)
+          legacySynced += syncedIds.size
+        }
+      }
+      notify(syncQueueMessage(local) + (legacySynced ? ' ' + legacySynced + ' transaksi lama tersinkron.' : ''))
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Sinkronisasi Google Sheets gagal.'
-      markFailed(targetIds, message)
+      const message = error instanceof Error ? error.message : 'Sinkronisasi belum tersedia.'
+      if (targetIds.size) markFailed(targetIds, message)
       notify(message)
     } finally {
       setIsSyncing(false)
@@ -2254,8 +2382,8 @@ function CashierPage({
             <Icon name="leaf" size={19} />
           </span>
           <span>
-            <span className="block font-display text-sm font-bold">Sgodean DSS</span>
-            <span className="mt-1 block text-[9px] text-[#b7c4a8]">● Sistem Terhubung</span>
+            <span className="block font-display text-sm font-bold">SGODEAN NGILIRAN.</span>
+            <span className="mt-1 block text-[9px] text-[#b7c4a8]">{localEntry.connected ? '● Server lokal terhubung' : '○ Server lokal belum siap'}</span>
           </span>
         </button>
         {showCloseButton && (
@@ -2318,6 +2446,11 @@ function CashierPage({
             key={label}
             onClick={() => {
               setDrawerOpen(false)
+              if (label === 'Kapasitas Kolam') {
+                if (localEntry.role === 'pengelola') window.location.assign('/pengaturan-kapasitas')
+                else selectTab('overview')
+                return
+              }
               notify(`${label} tersedia pada ringkasan dashboard.`)
             }}
             className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[10px] font-bold text-white/45 hover:bg-white/6 hover:text-white"
@@ -2326,17 +2459,22 @@ function CashierPage({
             {label}
           </button>
         ))}
+        {localEntry.role === 'pengelola' && (
+          <a href="/moderasi-kenangan" className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-[10px] font-bold text-white/70 hover:bg-white/6 hover:text-white">
+            <Icon name="camera" size={15} /> Moderasi Kenangan
+          </a>
+        )}
       </nav>
       <div className="border-t border-white/10 p-4">
         <div className="rounded-xl bg-white/6 p-3">
           <div className="flex justify-between text-[9px] text-white/45">
             <span>Sisa Kuota</span>
-            <span className="font-bold text-[#b7c4a8]">{remaining}/150</span>
+            <span className="font-bold text-[#b7c4a8]">{visitors === null ? '—' : remaining}/800</span>
           </div>
           <div className="mt-2 h-1.5 rounded-full bg-white/10">
             <div
               className="h-full rounded-full bg-[#b7c4a8]"
-              style={{ width: `${(remaining / 150) * 100}%` }}
+              style={{ width: `${(remaining / 800) * 100}%` }}
             />
           </div>
         </div>
@@ -2387,7 +2525,7 @@ function CashierPage({
                       year: 'numeric',
                       timeZone: 'Asia/Jakarta',
                     }).format(new Date())}{' '}
-                    • Kasir aktif: Raka Pratama
+                    • Kasir aktif: {localEntry.cashierName || 'Memuat akun'}
                   </p>
                 </div>
               </div>
@@ -2492,15 +2630,15 @@ function CashierPage({
                     icon="chart"
                   />
                   <MetricCard
-                    label="Pengunjung Masuk"
-                    value={`${visitors}`}
-                    sub="tercatat live di halaman utama"
+                    label="Pengunjung di dalam"
+                    value={visitors === null ? '—' : String(visitors)}
+                    sub={visitors === null ? 'menunggu server lokal' : 'tercatat server lokal'}
                     icon="users"
                   />
                   <MetricCard
                     label="Sisa Kuota"
-                    value={`${remaining}`}
-                    sub={`dari kapasitas 150`}
+                    value={visitors === null ? '—' : String(remaining)}
+                    sub={`dari kapasitas 800`}
                     icon="shield"
                   />
                   <MetricCard
@@ -2605,9 +2743,24 @@ function CashierPage({
                     <span
                       className={`rounded-full px-3 py-1.5 text-[10px] font-bold ${remaining ? 'bg-[#e9e5d8] text-[#526b56]' : 'bg-red-50 text-red-700'}`}
                     >
-                      {remaining ? `${remaining} kuota tersisa` : 'KUOTA PENUH'}
+                      {visitors === null ? 'DATA BELUM SIAP' : remaining ? `${remaining} kuota tersisa` : 'KUOTA PENUH'}
                     </span>
                   </div>
+                  <p className="mt-4 text-xs font-semibold text-[#526b56]">
+                    {tariff.price === null ? tariff.label : `Tarif hari ini: ${rupiah(tariff.price)} / orang · ${tariff.label}`}
+                  </p>
+                  {localEntry.error && <p role="alert" className="mt-2 text-xs text-red-700">{localEntry.error}</p>}
+                  {localEntry.notice && <p role="status" className="mt-2 text-xs text-[#526b56]">{localEntry.notice}</p>}
+                  {localEntry.pending && (
+                    <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+                      Ada transaksi {localEntry.pending.quantity} tiket yang belum dikonfirmasi.
+                      <button type="button" disabled={!localEntry.connected || localEntry.saving || localEntry.username !== localEntry.pending.username}
+                        onClick={() => void retryLocalSale()} className="mt-2 block rounded-lg bg-[#526b56] px-3 py-2 font-bold text-white disabled:opacity-50">
+                        Konfirmasi ulang ID yang sama
+                      </button>
+                    </div>
+                  )}
+                  {visitors === null && <p className="mt-3 text-xs text-[#526b56]">Kapasitas awal belum disetel atau server lokal tidak terhubung.</p>}
                   <div className="mt-6">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-[#303a32]">
                       Kategori Tiket
@@ -2618,13 +2771,14 @@ function CashierPage({
                         .map((ticket) => (
                           <button
                             key={ticket.id}
+                            disabled={tariff.price === null}
                             onClick={() => setSelectedTicketId(ticket.id)}
                             className={`rounded-xl border p-4 text-left ${selectedTicketId === ticket.id ? 'border-[#879b83] bg-[#e9e5d8]' : 'border-[#e9e5d8] bg-white'}`}
                           >
                             <p className="text-[9px] font-bold text-[#526b56]">{ticket.id}</p>
                             <p className="mt-1 font-display text-sm font-bold">{ticket.name}</p>
                             <p className="mt-2 text-xs font-bold text-[#526b56]">
-                              {rupiah(ticket.price)}
+                              {tariff.price === null ? 'Tidak tersedia' : rupiah(ticket.price)}
                             </p>
                           </button>
                         ))}
@@ -2682,22 +2836,20 @@ function CashierPage({
                     </p>
                   </div>
                   <button
-                    disabled={remaining === 0}
+                    disabled={remaining === 0 || tariff.price === null || !localEntry.connected || localEntry.saving || localEntry.pending !== null}
                     onClick={saveTransaction}
                     className="btn-3d-emerald mt-5 w-full rounded-xl px-5 py-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    {manualOffline
-                      ? 'Simpan ke Antrean Offline'
-                      : 'Simpan & Kirim ke Spreadsheet'}
+                    {localEntry.saving ? 'Menyimpan...' : 'Simpan Transaksi Lokal'}
                   </button>
                 </div>
                 <div className="card-3d min-w-0 overflow-hidden rounded-2xl">
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e9e5d8] p-5">
                     <div>
                       <p className="text-[10px] font-bold uppercase tracking-wider text-[#879b83]">
-                        Live Sheet • Semua Transaksi &amp; Tab Harian
+                        Riwayat transaksi &amp; status sinkronisasi
                       </p>
-                      <h2 className="mt-1 font-display font-bold">Spreadsheet Data Hari Ini</h2>
+                      <h2 className="mt-1 font-display font-bold">Data Transaksi</h2>
                     </div>
                     <button
                       onClick={exportCsv}
@@ -2946,12 +3098,12 @@ function CashierPage({
                     <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
                       <button
                         onClick={() => void syncPending()}
-                        disabled={manualOffline || unsyncedCount === 0 || isSyncing}
+                        disabled={manualOffline || isSyncing}
                         className="btn-3d-emerald flex-1 rounded-xl px-5 py-3 text-xs font-bold text-white disabled:opacity-35"
                       >
                         {isSyncing
                           ? 'Menyinkronkan...'
-                          : `Sinkronkan Sekarang (${unsyncedCount})`}
+                          : 'Sinkronkan Sekarang'}
                       </button>
                       <button
                         onClick={() => void checkConnection(true)}
@@ -3053,7 +3205,7 @@ function CashierPage({
                   <h2 className="mt-5 text-center font-display text-xl font-bold">
                     Transaksi Berhasil
                   </h2>
-                  <p className="mt-1 text-center text-xs text-[#303a32]">{receipt.id}</p>
+                  <p className="mt-1 break-all text-center text-xs text-[#303a32]">{receipt.id}</p>
                   <div className="mt-6 space-y-3 rounded-xl bg-[#f7f6f0] p-5 text-xs">
                     {[
                       ['Waktu (WIB)', receipt.timestamp],
@@ -3061,7 +3213,7 @@ function CashierPage({
                       ['Harga × Jumlah', `${rupiah(receipt.unitPrice)} × ${receipt.quantity}`],
                       ['Pembayaran', receipt.payment],
                       ['Total', rupiah(receipt.total)],
-                      ['Sisa Kuota', `${Math.max(0, 150 - visitors)} pengunjung`],
+                      ['Sisa Kuota', visitors === null ? 'Belum tersedia' : `${Math.max(0, 800 - visitors)} pengunjung`],
                     ].map(([label, value]) => (
                       <div key={label} className="flex justify-between gap-4">
                         <span className="text-[#303a32]">{label}</span>

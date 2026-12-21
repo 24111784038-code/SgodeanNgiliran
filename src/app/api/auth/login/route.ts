@@ -1,133 +1,96 @@
-import {
-  buildSessionCookieHeader,
-  createSessionToken,
-  validateCsrfRequest,
-  verifyPasswordScrypt,
-} from '@/lib/cashier-auth'
+import { buildSessionCookieHeader, createSessionToken, validateCsrfRequest, verifyPasswordScrypt } from '@/lib/cashier-auth'
 import { classifyGoogleSheetsError, getGoogleSheetsClient } from '@/lib/google-sheets'
-import { findSheetUserByIdentifier } from '@/lib/google-sheets-users'
-import {
-  getClientIp,
-  peekRateLimit,
-  recordRateLimitFailure,
-  resetRateLimit,
-} from '@/lib/rate-limit'
+import { findSheetUserForLogin } from '@/lib/google-sheets-users'
+import { normalizeCashierRole, type CashierRole } from '@/lib/cashier-role'
+import { authenticateOffline, reconcileOnlineCashier, rememberOnlineCashier, type OfflineRef } from '@/lib/offline-cashier-auth'
+import { getClientIp, peekRateLimit, recordRateLimitFailure, resetRateLimit } from '@/lib/rate-limit'
 
-const LOGIN_MAX_ATTEMPTS = 5
-const LOGIN_WINDOW_MS = 15 * 60 * 1000
+export const runtime='nodejs'
+export const dynamic='force-dynamic'
+const headers={'Cache-Control':'no-store'}
+const LIMIT=5,WINDOW=15*60*1000
+type User={id:string;name:string;username:string;email:string;role:CashierRole}
+const result=(data:unknown,status=200)=>Response.json(data,{status,headers})
+const locked=(seconds:number)=>Response.json({error:'Terlalu banyak percobaan. Coba lagi dalam '+seconds+' detik.'},{status:429,headers:{...headers,'Retry-After':String(seconds)}})
 
-export async function POST(request: Request) {
-  const csrf = validateCsrfRequest(request)
-  if (!csrf.ok) {
-    return Response.json({ error: csrf.error }, { status: 403 })
+function transportUnavailable(error: unknown): boolean {
+  // Never use cached credentials after any definite HTTP error, including 401/403/404/429.
+  const chain: {code?:unknown;message?:unknown;name?:unknown;response?:unknown;status?:unknown;statusCode?:unknown;cause?:unknown;error?:unknown}[]=[]
+  let cursor:unknown=error
+  for(let i=0;i<5 && cursor && typeof cursor==='object';i++){
+    const item=cursor as typeof chain[number]
+    if(item.response || typeof item.status==='number' || typeof item.statusCode==='number')return false
+    chain.push(item);cursor=item.cause ?? item.error
+  }
+  if(chain.some(item=>/CERT_|CERTIFICATE|TLS_|SSL_|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(String(item.code??'')+' '+String(item.message??'')))) return false
+  const allowed=/\b(ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ESOCKETTIMEDOUT|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_SOCKET)\b/i
+  return chain.some(item=>allowed.test(String(item.code??'')+' '+String(item.message??'')) ||
+    /^fetch failed$/i.test(String(item.message??'')) ||
+    (item.name==='AbortError' && /timeout|timed out/i.test(String(item.message??''))))
+}
+
+function sessionResponse(request:Request,user:User,offline?:{ref:OfflineRef;validUntil:number}){
+  const session=createSessionToken({username:user.username,name:user.name,role:user.role,
+    ...(offline?{offlineRef:offline.ref,validUntil:offline.validUntil}:{})})
+  return Response.json({authenticated:true,mode:offline?'offline':'online',
+    user:{id:user.id,name:user.name,username:user.username,email:user.email,role:user.role},
+    expiresAt:session.payload.exp*1000},{headers:{...headers,
+      'Set-Cookie':buildSessionCookieHeader(request,session.token,session.maxAgeSeconds)}})
+}
+
+export async function POST(request:Request){
+  const csrf=validateCsrfRequest(request)
+  if(!csrf.ok)return result({error:csrf.error},403)
+  const key='auth-login:'+getClientIp(request)
+  const limit=peekRateLimit(key,LIMIT)
+  if(!limit.allowed)return locked(limit.retryAfterSeconds)
+
+  const body=await request.json().catch(()=>null)
+  const data=(body && typeof body==='object'?body:{}) as Record<string,unknown>
+  const identifier=typeof data.identifier==='string'?data.identifier.trim().toLowerCase():''
+  const password=typeof data.password==='string'?data.password:''
+  if(!identifier || identifier.length>254 || !password || password.length>128)return result({error:'Username/email dan password wajib diisi dengan benar.'},400)
+  function failed(){
+    const attempt=recordRateLimitFailure(key,LIMIT,WINDOW)
+    return attempt.allowed?result({error:'Username/email atau password tidak sesuai.'},401):locked(attempt.retryAfterSeconds)
   }
 
-  const ip = getClientIp(request)
-  const limitKey = `auth-login:${ip}`
-  const limitStatus = peekRateLimit(limitKey, LOGIN_MAX_ATTEMPTS)
-  if (!limitStatus.allowed) {
-    return Response.json(
-      {
-        error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${limitStatus.retryAfterSeconds} detik.`,
-      },
-      {
-        status: 429,
-        headers: {
-          'Retry-After': String(limitStatus.retryAfterSeconds),
-          'Cache-Control': 'no-store',
-        },
-      },
-    )
-  }
-
-  let body: unknown
+  const client=getGoogleSheetsClient()
+  if(!client.ok)return result({error:client.error},client.status)
+  let record:Awaited<ReturnType<typeof findSheetUserForLogin>>
   try {
-    body = await request.json()
-  } catch {
-    return Response.json({ error: 'Format permintaan tidak valid.' }, { status: 400 })
-  }
-
-  const data = (body && typeof body === 'object' ? body : {}) as {
-    identifier?: unknown
-    password?: unknown
-  }
-
-  const identifier = typeof data.identifier === 'string' ? data.identifier.trim().toLowerCase() : ''
-  const password = typeof data.password === 'string' ? data.password : ''
-
-  if (!identifier || !password) {
-    return Response.json({ error: 'Username/email dan password wajib diisi.' }, { status: 400 })
-  }
-
-  const client = getGoogleSheetsClient()
-  if (!client.ok) {
-    return Response.json({ error: client.error }, { status: client.status })
-  }
-
-  try {
-    const user = await findSheetUserByIdentifier(client.auth, client.spreadsheetId, identifier)
-    const passwordOk = user ? verifyPasswordScrypt(password, user.passwordHash) : false
-
-    if (!user || !passwordOk) {
-      const failed = recordRateLimitFailure(limitKey, LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW_MS)
-      if (!failed.allowed) {
-        return Response.json(
-          {
-            error: `Terlalu banyak percobaan login gagal. Coba lagi dalam ${failed.retryAfterSeconds} detik.`,
-          },
-          {
-            status: 429,
-            headers: {
-              'Retry-After': String(failed.retryAfterSeconds),
-              'Cache-Control': 'no-store',
-            },
-          },
-        )
-      }
-      return Response.json(
-        { error: 'Username/email atau password tidak sesuai.' },
-        { status: 401, headers: { 'Cache-Control': 'no-store' } },
-      )
+    record=await findSheetUserForLogin(client.auth,client.spreadsheetId,identifier)
+  } catch(error){
+    // No fallback on bad configuration, permissions, missing sheet, quota, or rejected credentials.
+    if(!transportUnavailable(error)){
+      const classified=classifyGoogleSheetsError(error)
+      return result({error:classified.error},classified.status)
     }
-
-    resetRateLimit(limitKey)
-
-    let sessionData: ReturnType<typeof createSessionToken>
-    try {
-      sessionData = createSessionToken({ username: user.username, name: user.name })
-    } catch {
-      return Response.json(
-        { error: 'CASHIER_SESSION_SECRET belum dikonfigurasi dengan benar (min. 32 karakter).' },
-        { status: 503, headers: { 'Cache-Control': 'no-store' } },
-      )
-    }
-
-    return Response.json(
-      {
-        authenticated: true,
-        user: {
-          id: user.id,
-          name: user.name,
-          username: user.username,
-          email: user.email,
-          role: user.role,
-        },
-        expiresAt: sessionData.payload.exp * 1000,
-      },
-      {
-        status: 200,
-        headers: {
-          'Set-Cookie': buildSessionCookieHeader(
-            request,
-            sessionData.token,
-            sessionData.maxAgeSeconds,
-          ),
-          'Cache-Control': 'no-store',
-        },
-      },
-    )
-  } catch (error) {
-    const classified = classifyGoogleSheetsError(error)
-    return Response.json({ error: classified.error }, { status: classified.status })
+    try{
+      const cached=authenticateOffline(identifier,password,verifyPasswordScrypt)
+      if(cached.status==='locked')return locked(cached.retryAfter)
+      if(cached.status==='bad-password')return failed()
+      if(cached.status!=='ok')return result({error:'Internet tidak tersedia dan akun belum diverifikasi online dalam 24 jam terakhir.'},503)
+      const response=sessionResponse(request,cached.user,{ref:cached.ref,validUntil:cached.validUntil})
+      resetRateLimit(key)
+      return response
+    }catch{return result({error:'Login offline belum tersedia. Hubungkan internet dan coba lagi.'},503)}
   }
+  // An authoritative online lookup always wins. Do not use the cache here.
+  const role=record?normalizeCashierRole(record.role):null
+  const profile=record&&role?{id:record.id,name:record.name,username:record.username,email:record.email,role,passwordHash:record.passwordHash}:null
+  try{
+    reconcileOnlineCashier(identifier,profile,record??undefined)
+  }catch{
+    // Do not silently leave an outdated cache usable when online validation cannot reconcile it.
+    return result({error:'Penyimpanan autentikasi lokal belum siap. Hubungi pengelola.'},503)
+  }
+  if(!record || !verifyPasswordScrypt(password,record.passwordHash))return failed()
+  if(!profile)return result({error:'Hak akses akun belum valid. Hubungi pengelola.'},403)
+  try{
+    const response=sessionResponse(request,profile)
+    rememberOnlineCashier(profile)
+    resetRateLimit(key)
+    return response
+  }catch{return result({error:'Login belum dapat disimpan. Periksa konfigurasi autentikasi server.'},503)}
 }
