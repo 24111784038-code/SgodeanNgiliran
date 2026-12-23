@@ -63,7 +63,7 @@ export default function CashierOutScreen({ cashierName, cashierUsername }: { cas
         window.location.replace('/login')
         throw new Error('Sesi telah berakhir.')
       }
-      if (!response.ok || result.snapshot === undefined || !Array.isArray(result.history)) throw new Error(result.error || 'Server lokal belum terhubung.')
+      if (!response.ok || result.snapshot === undefined || !Array.isArray(result.history)) throw new Error(result.error || 'Database belum terhubung.')
       setSnapshot(result.snapshot)
       setHistory(result.history)
       setConnected(true)
@@ -76,7 +76,7 @@ export default function CashierOutScreen({ cashierName, cashierUsername }: { cas
     } catch (failure) {
       if (seq === requestSequence.current) {
         setConnected(false)
-        setError(failure instanceof Error ? failure.message : 'Server lokal belum terhubung.')
+        setError(failure instanceof Error ? failure.message : 'Database belum terhubung.')
       }
       throw failure
     }
@@ -107,7 +107,7 @@ export default function CashierOutScreen({ cashierName, cashierUsername }: { cas
 
   const recordExit = useCallback(async (quantity: number) => {
     if (busyRef.current) throw new Error('Pencatatan sedang berlangsung.')
-    if (!initializedClient || !connected) throw new Error('Server lokal belum siap.')
+    if (!initializedClient || !connected) throw new Error('Database belum siap.')
     const existing = pendingRef.current
     if (existing && existing.quantity !== quantity) throw new Error('Selesaikan pencatatan sebelumnya terlebih dahulu.')
     const intent = existing ?? { eventId: makeEventId(), quantity }
@@ -206,7 +206,7 @@ export default function CashierOutScreen({ cashierName, cashierUsername }: { cas
         {notice && <p role="status" className="mx-auto mt-2 max-w-5xl text-sm text-[#365b39]">{notice}</p>}
       </div>
       <div role="status" className="mx-auto max-w-5xl px-5 pt-4 text-sm text-[#526b56] sm:px-8">
-        {!connected ? 'Menunggu koneksi ke server lokal.' : !snapshot ? 'Kapasitas awal belum ditetapkan oleh pengelola.' : 'Pencatatan tersimpan di server lokal; sinkronisasi Google Sheets terpisah.'}
+        {!connected ? 'Menunggu koneksi ke database.' : !snapshot ? 'Kapasitas awal belum ditetapkan oleh pengelola.' : 'Pencatatan tersimpan di database; sinkronisasi Google Sheets terpisah.'}
       </div>
       {pending && (
         <div className="mx-auto mt-3 max-w-5xl px-5 sm:px-8">

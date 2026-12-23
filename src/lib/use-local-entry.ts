@@ -98,7 +98,7 @@ export function useLocalEntry() {
 
   const submit = useCallback(async (sale?: Sale): Promise<EntryResult> => {
     if (busyRef.current) throw new Error('Transaksi sedang diproses.')
-    if (!loaded || !connected || !username) throw new Error('Server lokal belum siap.')
+    if (!loaded || !connected || !username) throw new Error('Database belum siap.')
     const existing = pendingRef.current
     if (existing && existing.username !== username) throw new Error('Masuk dengan akun yang membuat transaksi tertunda.')
     if (existing && sale) throw new Error('Selesaikan transaksi tertunda terlebih dahulu.')

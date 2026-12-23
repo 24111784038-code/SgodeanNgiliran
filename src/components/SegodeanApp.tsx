@@ -1683,7 +1683,7 @@ function CapacityPage({
         <MetricCard
           label="Pengunjung di Dalam"
           value={visitors === null ? '—' : String(visitors)}
-          sub={visitors === null ? 'menunggu server lokal' : 'tercatat server lokal'}
+          sub={visitors === null ? 'data belum tersedia' : 'tercatat di database'}
           icon="users"
         />
         <MetricCard
@@ -2224,7 +2224,7 @@ function CashierPage({
     setSelectedTicketId('')
     setQuantity(1)
     setPayment('')
-    notify(transaction.status === 'Valid' ? 'Transaksi tersimpan di server lokal. Menunggu sinkronisasi Google Sheets.' : 'Transaksi ini sudah dibatalkan; periksa riwayat.')
+    notify(transaction.status === 'Valid' ? 'Transaksi tersimpan di database. Menunggu sinkronisasi Google Sheets.' : 'Transaksi ini sudah dibatalkan; periksa riwayat.')
     if (!manualOffline) {
       void syncCapacityQueue().then(result => {
         if (result.status === 'ok') {
@@ -2435,7 +2435,7 @@ function CashierPage({
           </span>
           <span>
             <span className="block font-display text-sm font-bold">SGODEAN NGILIRAN.</span>
-            <span className="mt-1 block text-[9px] text-[#b7c4a8]">{localEntry.connected ? '● Server lokal terhubung' : '○ Server lokal belum siap'}</span>
+            <span className="mt-1 block text-[9px] text-[#b7c4a8]">{localEntry.connected ? '● Database terhubung' : '○ Database belum siap'}</span>
           </span>
         </button>
         {showCloseButton && (
@@ -2684,7 +2684,7 @@ function CashierPage({
                   <MetricCard
                     label="Pengunjung di dalam"
                     value={visitors === null ? '—' : String(visitors)}
-                    sub={visitors === null ? 'menunggu server lokal' : 'tercatat server lokal'}
+                    sub={visitors === null ? 'data belum tersedia' : 'tercatat di database'}
                     icon="users"
                   />
                   <MetricCard
@@ -2812,7 +2812,7 @@ function CashierPage({
                       </button>
                     </div>
                   )}
-                  {visitors === null && <p className="mt-3 text-xs text-[#526b56]">Kapasitas awal belum disetel atau server lokal tidak terhubung.</p>}
+                  {visitors === null && <p className="mt-3 text-xs text-[#526b56]">Kapasitas awal belum disetel atau database tidak terhubung.</p>}
                   <div className="mt-6">
                     <label className="text-[10px] font-bold uppercase tracking-wider text-[#303a32]">
                       Kategori Tiket
@@ -2892,7 +2892,7 @@ function CashierPage({
                     onClick={saveTransaction}
                     className="btn-3d-emerald mt-5 w-full rounded-xl px-5 py-4 text-xs font-bold text-white disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    {localEntry.saving ? 'Menyimpan...' : 'Simpan Transaksi Lokal'}
+                    {localEntry.saving ? 'Menyimpan...' : 'Simpan Transaksi'}
                   </button>
                 </div>
                 <div className="card-3d min-w-0 overflow-hidden rounded-2xl">

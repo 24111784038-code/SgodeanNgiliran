@@ -39,7 +39,7 @@ export default function CapacityAdminScreen({ username, name }: { username: stri
     const body = await response.json() as Data
     if (response.status === 401) { window.location.replace('/login'); throw new Error('Sesi berakhir.') }
     if (response.status === 403) { window.location.replace('/?page=cashier'); throw new Error('Akses ditolak.') }
-    if (!response.ok || body.snapshot === undefined || !Array.isArray(body.history)) throw new Error(body.error || 'Server lokal belum siap.')
+    if (!response.ok || body.snapshot === undefined || !Array.isArray(body.history)) throw new Error(body.error || 'Database belum siap.')
     setData(body)
     // Refresh always invalidates the physical-count confirmation. Never silently
     // apply an old manual count against a newer revision.
@@ -48,7 +48,7 @@ export default function CapacityAdminScreen({ username, name }: { username: stri
     setConfirmed(false)
     if (saved && body.matched?.eventId === saved.eventId) {
       clearPending()
-      setNotice('Pencatatan sebelumnya sudah tersimpan di database lokal.')
+      setNotice('Pencatatan sebelumnya sudah tersimpan di database.')
     }
   }, [clearPending])
 
@@ -57,7 +57,7 @@ export default function CapacityAdminScreen({ username, name }: { username: stri
     busyRef.current = true; setBusy(true); setError('')
     try { await load() } catch (failure) {
       setData(null)
-      setError(failure instanceof Error ? failure.message : 'Koneksi lokal gagal.')
+      setError(failure instanceof Error ? failure.message : 'Koneksi database gagal.')
     } finally { busyRef.current = false; setBusy(false) }
   }, [load])
 
@@ -181,14 +181,14 @@ export default function CapacityAdminScreen({ username, name }: { username: stri
           </section>
           <section className={card}>
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-lg font-bold">Riwayat pengaturan</h2><p className="mt-1 text-xs text-[#526b56]">{data ? data.pendingEvents + ' catatan menunggu sinkronisasi (semua jenis)' : 'Memuat data lokal'}</p></div>
+              <div><h2 className="text-lg font-bold">Riwayat pengaturan</h2><p className="mt-1 text-xs text-[#526b56]">{data ? data.pendingEvents + ' catatan menunggu sinkronisasi (semua jenis)' : 'Memuat data'}</p></div>
               <button type="button" className={button} disabled={busy || !data || !!pending} onClick={() => void syncNow()}>Sinkronkan Sheets</button>
             </div>
             <div className="mt-4 space-y-3">
               {data?.history.length === 0 && <p className="rounded-xl bg-[#efeee5] p-4 text-sm text-[#526b56]">Belum ada pengaturan tercatat.</p>}
               {data?.history.map(row => (
                 <article key={row.eventId} className="rounded-xl border border-[#e1e3db] p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-bold">{row.kind === 'OPENING' ? 'Jumlah awal' : 'Koreksi'} · {row.insideAfter} orang</p><span className="rounded-full bg-[#efeee5] px-2 py-1 text-xs">{row.synced ? 'Tersinkron' : 'Tersimpan lokal'}</span></div>
+                  <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-bold">{row.kind === 'OPENING' ? 'Jumlah awal' : 'Koreksi'} · {row.insideAfter} orang</p><span className="rounded-full bg-[#efeee5] px-2 py-1 text-xs">{row.synced ? 'Tersinkron' : 'Tersimpan di database'}</span></div>
                   <p className="mt-2 text-xs text-[#526b56]">{formatTime(row.occurredAt)} · {row.cashierName} · Perubahan {row.delta > 0 ? '+' : ''}{row.delta}</p>
                   {row.reason && <p className="mt-2 break-words text-sm">{row.reason}</p>}
                 </article>
