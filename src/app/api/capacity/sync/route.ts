@@ -6,21 +6,21 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 const headers = { 'Cache-Control':'no-store' }
 
-function authorize(request: Request) {
-  const session = getSessionFromRequest(request)
+async function authorize(request: Request) {
+  const session = await getSessionFromRequest(request)
   if (!session?.username) return Response.json({ error:'Masuk dengan akun kasir terdaftar.' }, { status:401, headers })
   return null
 }
 export async function GET(request: Request) {
-  const denied = authorize(request)
+  const denied = await authorize(request)
   if (denied) return denied
-  try { return Response.json(readCapacitySyncCounts(), { headers }) }
+  try { return Response.json(await readCapacitySyncCounts(), { headers }) }
   catch { return Response.json({ error:'Antrean lokal belum tersedia.' }, { status:503, headers }) }
 }
 export async function POST(request: Request) {
   const csrf = validateCsrfRequest(request)
   if (!csrf.ok) return Response.json({ error:csrf.error }, { status:403, headers })
-  const denied = authorize(request)
+  const denied = await authorize(request)
   if (denied) return denied
   try {
     return Response.json(await synchronizeCapacityQueue(), { headers })

@@ -13,7 +13,7 @@ export default function UploadMemoryPage(){
   async function submit(e:React.FormEvent<HTMLFormElement>){
     e.preventDefault()
     setError('')
-    if(!file||file.size>5*1024*1024||!rating){setError('Pilih foto maksimal 5 MB dan rating.');return}
+    if(!file||file.size>4*1024*1024||!rating){setError('Pilih foto maksimal 4 MB dan rating.');return}
     const body=new FormData(e.currentTarget)
     body.set('photo',file);body.set('rating',String(rating))
     setBusy(true)
@@ -36,7 +36,7 @@ export default function UploadMemoryPage(){
         <label className="block space-y-2 text-sm font-semibold">Asal kota (opsional)<input maxLength={60} name="city" className={field}/></label>
         <fieldset><legend className="text-sm font-semibold">Rating kunjungan</legend><div className="mt-2 flex flex-wrap gap-2">{[1,2,3,4,5].map(n=><button type="button" key={n} aria-label={n+' bintang'} aria-pressed={rating===n} onClick={()=>setRating(n)} className={'rounded-lg border px-3 py-2 text-2xl '+(n<=rating?'border-amber-400 bg-amber-50 text-amber-600':'border-[#b7c4a8] text-[#879b83]')}>★</button>)}</div><p className="mt-2 text-xs">{rating?rating+' dari 5 bintang':'Belum dipilih'}</p></fieldset>
         <label className="block space-y-2 text-sm font-semibold">Ulasan (10–500 karakter)<textarea required name="quote" minLength={10} maxLength={500} rows={4} className={field}/></label>
-        <label className="block space-y-2 text-sm font-semibold">Foto kenangan (JPG, PNG, WebP; maksimal 5 MB)<input required type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>setFile(e.target.files?.[0]||null)} className={field}/></label>
+        <label className="block space-y-2 text-sm font-semibold">Foto kenangan (JPG, PNG, WebP; maksimal 4 MB)<input required type="file" accept="image/jpeg,image/png,image/webp" onChange={e=>setFile(e.target.files?.[0]||null)} className={field}/></label>
         {preview&&<img src={preview} alt="Pratinjau foto kenangan" className="max-h-72 w-full rounded-xl object-contain bg-[#e9e5d8]"/>}
         <label className="flex items-start gap-3 text-sm leading-6"><input required type="checkbox" name="consent" value="yes" className="mt-1"/><span>Saya berhak membagikan foto ini, telah mendapatkan izin orang yang terlihat, dan setuju nama, asal kota, foto, serta ulasan ditampilkan secara publik setelah moderasi.</span></label>
         {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-800">{error}</p>}

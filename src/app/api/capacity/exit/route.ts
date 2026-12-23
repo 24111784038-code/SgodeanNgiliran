@@ -8,8 +8,8 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control': 'no-store' }
 
-function authorize(request: Request) {
-  const session = getSessionFromRequest(request)
+async function authorize(request: Request) {
+  const session = await getSessionFromRequest(request)
   if (!session) return { ok: false as const, response: Response.json({ error: 'Sesi kasir berakhir. Masuk kembali.' }, { status: 401, headers }) }
   if (!canRecordExit(session.role) || !session.username) {
     return { ok: false as const, response: Response.json({ error: 'Hanya Kasir OUT dapat mengakses pencatatan keluar.' }, { status: 403, headers }) }
@@ -21,15 +21,15 @@ function authorize(request: Request) {
 }
 
 export async function GET(request: Request) {
-  const access = authorize(request)
+  const access = await authorize(request)
   if (!access.ok) return access.response
   try {
     const eventId = new URL(request.url).searchParams.get('eventId')
-    const event = eventId ? readCapacityEvent(eventId) : null
+    const event = eventId ? await readCapacityEvent(eventId) : null
     const matched = event && event.kind === 'OUT' && event.username === access.actor.username
       ? { eventId: event.eventId, amount: event.amount }
       : null
-    const history = readRecentCapacityEvents(100).filter(row => row.kind === 'OUT').slice(0, 30)
+    const history = (await readRecentCapacityEvents(100)).filter(row => row.kind === 'OUT').slice(0, 30)
       .map(row => ({
         eventId: row.eventId,
         occurredAt: row.occurredAt,
@@ -38,7 +38,7 @@ export async function GET(request: Request) {
         insideAfter: row.insideAfter,
         synced: row.logSynced === 1,
       }))
-    return Response.json({ snapshot: readCapacity(), history, matched }, { headers })
+    return Response.json({ snapshot: await readCapacity(), history, matched }, { headers })
   } catch {
     return Response.json({ error: 'Data kapasitas lokal tidak tersedia.' }, { status: 503, headers })
   }
@@ -47,7 +47,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const csrf = validateCsrfRequest(request)
   if (!csrf.ok) return Response.json({ error: csrf.error }, { status: 403, headers })
-  const access = authorize(request)
+  const access = await authorize(request)
   if (!access.ok) return access.response
 
   let body: unknown
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
   try {
     // A valid signed session remains usable on the LAN when Sheets is offline.
     // No Sheets request is needed for this local commit.
-    const result = recordCapacityExit(eventId, access.actor, quantity)
+    const result = await recordCapacityExit(eventId, access.actor, quantity)
     return Response.json({
       recorded: true,
       duplicate: result.duplicate,

@@ -1,97 +1,37 @@
-if (typeof window !== 'undefined') {
-  throw new Error('src/lib/rate-limit.ts hanya boleh dijalankan di server.')
-}
+import * as local from './rate-limit-local'
+import { useCloudStorage, withCloudDb } from './cloud-db'
+export const getClientIp=local.getClientIp
 
-type BucketEntry = {
-  count: number
-  resetAt: number
-}
-
-const buckets = new Map<string, BucketEntry>()
-
-function pruneExpired(now: number) {
-  if (buckets.size < 500) return
-  for (const [key, entry] of buckets.entries()) {
-    if (entry.resetAt <= now) {
-      buckets.delete(key)
+export async function checkRateLimit(key:string,limit:number,windowMs:number) {
+  if (!useCloudStorage()) return local.checkRateLimit(key,limit,windowMs)
+  return withCloudDb(81004,async db=>{
+    const now=Date.now()
+    await db.prepare('DELETE FROM rate_limits WHERE resetAt<=?').run(now)
+    const row=await db.prepare('SELECT count,resetAt FROM rate_limits WHERE key=?').get(key) as {count:number;resetAt:number}|undefined
+    if (!row) {
+      await db.prepare('INSERT INTO rate_limits(key,count,resetAt) VALUES(?,?,?)').run(key,1,now+windowMs)
+      return {allowed:true,remaining:Math.max(0,limit-1),retryAfterSeconds:Math.ceil(windowMs/1000)}
     }
-  }
+    const retryAfterSeconds=Math.max(1,Math.ceil((row.resetAt-now)/1000))
+    if(row.count>=limit) return {allowed:false,remaining:0,retryAfterSeconds}
+    await db.prepare('UPDATE rate_limits SET count=count+1 WHERE key=?').run(key)
+    return {allowed:true,remaining:Math.max(0,limit-row.count-1),retryAfterSeconds}
+  })
 }
-
-export function getClientIp(request: Request): string {
-  const forwarded = request.headers.get('x-forwarded-for')
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim()
-    if (first) return first
-  }
-  const realIp = request.headers.get('x-real-ip')?.trim()
-  if (realIp) return realIp
-  return 'local-client'
+export async function peekRateLimit(key:string,limit:number) {
+  if (!useCloudStorage()) return local.peekRateLimit(key,limit)
+  return withCloudDb(81004,async db=>{
+    const now=Date.now()
+    const row=await db.prepare('SELECT count,resetAt FROM rate_limits WHERE key=? AND resetAt>?').get(key,now) as {count:number;resetAt:number}|undefined
+    return row && row.count>=limit
+      ? {allowed:false,retryAfterSeconds:Math.max(1,Math.ceil((row.resetAt-now)/1000))}
+      : {allowed:true,retryAfterSeconds:0}
+  })
 }
-
-export function checkRateLimit(
-  key: string,
-  limit: number,
-  windowMs: number,
-): {
-  allowed: boolean
-  remaining: number
-  retryAfterSeconds: number
-} {
-  const now = Date.now()
-  pruneExpired(now)
-
-  const existing = buckets.get(key)
-  if (!existing || existing.resetAt <= now) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs })
-    return {
-      allowed: true,
-      remaining: Math.max(0, limit - 1),
-      retryAfterSeconds: Math.ceil(windowMs / 1000),
-    }
-  }
-
-  if (existing.count >= limit) {
-    return {
-      allowed: false,
-      remaining: 0,
-      retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
-    }
-  }
-
-  existing.count += 1
-  return {
-    allowed: true,
-    remaining: Math.max(0, limit - existing.count),
-    retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
-  }
+export async function recordRateLimitFailure(key:string,limit:number,windowMs:number) {
+  return checkRateLimit(key,limit,windowMs)
 }
-
-export function peekRateLimit(
-  key: string,
-  limit: number,
-): {
-  allowed: boolean
-  retryAfterSeconds: number
-} {
-  const now = Date.now()
-  const existing = buckets.get(key)
-  if (!existing || existing.resetAt <= now) {
-    return { allowed: true, retryAfterSeconds: 0 }
-  }
-  if (existing.count >= limit) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
-    }
-  }
-  return { allowed: true, retryAfterSeconds: 0 }
-}
-
-export function recordRateLimitFailure(key: string, limit: number, windowMs: number) {
-  return checkRateLimit(key, limit, windowMs)
-}
-
-export function resetRateLimit(key: string) {
-  buckets.delete(key)
+export async function resetRateLimit(key:string) {
+  if (!useCloudStorage()) return local.resetRateLimit(key)
+  await withCloudDb(81004,async db=> { await db.prepare('DELETE FROM rate_limits WHERE key=?').run(key) })
 }

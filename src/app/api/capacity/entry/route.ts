@@ -10,8 +10,8 @@ import {
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control': 'no-store' }
-function authorize(request: Request) {
-  const session = getSessionFromRequest(request)
+async function authorize(request: Request) {
+  const session = await getSessionFromRequest(request)
   if (!session) return { ok: false as const, response: Response.json({ error: 'Sesi kasir berakhir.' }, { status: 401, headers }) }
   if (!canSellTickets(session.role) || !session.username) return { ok: false as const, response: Response.json({ error: 'Masuk dengan akun terdaftar Kasir IN atau Pengelola.' }, { status: 403, headers }) }
   return { ok: true as const, actor: { username: session.username, name: session.name || session.username, role: session.role } }
@@ -34,8 +34,8 @@ function readIntent(value: Record<string, unknown>): Intent {
   }
   return { eventId, ticketId, quantity, payment, expectedPrice }
 }
-function readDuplicate(intent: Intent, actor: CapacityActor) {
-  const event = readCapacityEvent(intent.eventId)
+async function readDuplicate(intent: Intent, actor: CapacityActor) {
+  const event = await readCapacityEvent(intent.eventId)
   if (!event) return null
   if (event.kind !== 'IN' || !event.ticketJson || !event.ticketId || event.username !== actor.username) {
     throw new CapacityError(409, 'ID transaksi sudah digunakan.')
@@ -45,21 +45,21 @@ function readDuplicate(intent: Intent, actor: CapacityActor) {
     original.quantity !== intent.quantity || original.unitPrice !== intent.expectedPrice) {
     throw new CapacityError(409, 'ID transaksi sudah digunakan untuk pilihan tiket yang berbeda.')
   }
-  const transaction = readLocalCapacityTicket(event.ticketId)
+  const transaction = await readLocalCapacityTicket(event.ticketId)
   if (!transaction) throw new Error('Tiket lokal tidak konsisten.')
-  return { recorded: true, duplicate: true, transaction, snapshot: readCapacity() }
+  return { recorded: true, duplicate: true, transaction, snapshot: await readCapacity() }
 }
 
 export async function GET(request: Request) {
-  const access = authorize(request)
+  const access = await authorize(request)
   if (!access.ok) return access.response
   try {
     const id = new URL(request.url).searchParams.get('eventId')
-    const event = id && /^in-[a-f0-9]{32}$/.test(id) ? readCapacityEvent(id) : null
+    const event = id && /^in-[a-f0-9]{32}$/.test(id) ? await readCapacityEvent(id) : null
     const matched = event?.kind === 'IN' && event.username === access.actor.username && event.ticketId
-      ? { eventId: event.eventId, transaction: readLocalCapacityTicket(event.ticketId) }
+      ? { eventId: event.eventId, transaction: await readLocalCapacityTicket(event.ticketId) }
       : null
-    return Response.json({ username: access.actor.username, name: access.actor.name, role: access.actor.role, snapshot: readCapacity(), transactions: readLocalCapacityTickets(), matched }, { headers })
+    return Response.json({ username: access.actor.username, name: access.actor.name, role: access.actor.role, snapshot: await readCapacity(), transactions: await readLocalCapacityTickets(), matched }, { headers })
   } catch {
     return Response.json({ error: 'Database loket belum tersedia.' }, { status: 503, headers })
   }
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const csrf = validateCsrfRequest(request)
   if (!csrf.ok) return Response.json({ error: csrf.error }, { status: 403, headers })
-  const access = authorize(request)
+  const access = await authorize(request)
   if (!access.ok) return access.response
   let body: unknown
   try { body = await request.json() } catch {
@@ -78,13 +78,13 @@ export async function POST(request: Request) {
   try {
     if (data.action === 'cancel') {
       if (typeof data.transactionId !== 'string') throw new CapacityError(400, 'ID tiket tidak valid.')
-      const transaction = cancelLocalCapacityTicket(data.transactionId, access.actor)
-      return Response.json({ transaction, snapshot: readCapacity() }, { headers })
+      const transaction = await cancelLocalCapacityTicket(data.transactionId, access.actor)
+      return Response.json({ transaction, snapshot: await readCapacity() }, { headers })
     }
     if (data.action !== 'sale') throw new CapacityError(400, 'Aksi tidak valid.')
     const intent = readIntent(data)
     // A retry is checked before today's tariff and remaining capacity.
-    const duplicate = readDuplicate(intent, access.actor)
+    const duplicate = await readDuplicate(intent, access.actor)
     if (duplicate) return Response.json(duplicate, { headers })
 
     const now = new Date()
@@ -109,13 +109,13 @@ export async function POST(request: Request) {
       status: 'Valid',
     }
     try {
-      const result = recordCapacityEntry(intent.eventId, access.actor, transaction)
-      const saved = readLocalCapacityTicket(result.event.ticketId!)
+      const result = await recordCapacityEntry(intent.eventId, access.actor, transaction)
+      const saved = await readLocalCapacityTicket(result.event.ticketId!)
       if (!saved) throw new Error('Data tiket belum terbaca.')
       return Response.json({ recorded: true, duplicate: result.duplicate, transaction: saved, snapshot: result.snapshot }, { headers })
     } catch (error) {
       // If two requests with the same ID raced, the first committed ticket wins.
-      const raced = readDuplicate(intent, access.actor)
+      const raced = await readDuplicate(intent, access.actor)
       if (raced) return Response.json(raced, { headers })
       throw error
     }

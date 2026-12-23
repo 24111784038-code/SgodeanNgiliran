@@ -28,7 +28,7 @@ async function authorizeRequest(request: Request, options: { requireCsrf: boolea
     }
   }
 
-  const session = getSessionFromRequest(request)
+  const session = await getSessionFromRequest(request)
   if (!session) {
     return {
       ok: false as const,
@@ -50,7 +50,7 @@ async function authorizeRequest(request: Request, options: { requireCsrf: boolea
   }
 
   const ip = getClientIp(request)
-  const limit = checkRateLimit(
+  const limit = await checkRateLimit(
     `${options.bucket}:${ip}:${session.sub}`,
     SHEETS_RATE_LIMIT,
     SHEETS_WINDOW_MS,
@@ -169,7 +169,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    if (requestedTransactions.some(transaction => readLocalCapacityTicket(transaction.id))) {
+    if ((await Promise.all(requestedTransactions.map(transaction => readLocalCapacityTicket(transaction.id)))).some(Boolean)) {
       return Response.json(
         { error: 'Tiket lokal harus dikirim dari antrean sinkronisasi server.' },
         { status: 409, headers: { 'Cache-Control': 'no-store' } },

@@ -7,6 +7,46 @@ import { useLocalEntry } from '@/lib/use-local-entry'
 import { syncCapacityQueue, syncQueueMessage } from '@/lib/capacity-sync-client'
 import { getSgodeanTariff, getTariffDateKey, REGULAR_PRICE, HOLIDAY_PRICE } from '@/lib/ticket-tariff'
 
+// Kontak publik resmi Sgodean. Tidak terkait kredensial autentikasi/Google Sheets.
+const sgodeanContact = {
+  admin: 'Wisata Sgodean',
+  phone: '0857-4340-8556',
+  whatsapp: 'https://wa.me/6285743408556',
+  email: 'sgodeanngiliran@gmail.com',
+  instagram: 'https://www.instagram.com/wisata_sgodean/',
+  facebook: 'https://www.facebook.com/search/pages/?q=Sgodean%20Park%20Ngiliran',
+  maps: 'https://maps.app.goo.gl/YUWwbxduwQtwo7jW7?g_st=ac',
+  hours: '08.00–17.00 WIB',
+} as const
+
+function whatsappMessage(message: string) {
+  return sgodeanContact.whatsapp + '?text=' + encodeURIComponent(message)
+}
+
+function ContactLinks({ dark = false }: { dark?: boolean }) {
+  const links = [
+    { label: 'WhatsApp', detail: sgodeanContact.phone, href: sgodeanContact.whatsapp },
+    { label: 'Email', detail: sgodeanContact.email, href: 'mailto:' + sgodeanContact.email },
+    { label: 'Instagram', detail: '@wisata_sgodean', href: sgodeanContact.instagram },
+    { label: 'Facebook (cari halaman)', detail: 'Sgodean Park Ngiliran', href: sgodeanContact.facebook },
+    { label: 'Google Maps', detail: 'Lokasi wisata Sgodean', href: sgodeanContact.maps },
+  ]
+  return (
+    <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
+      {links.map(link => (
+        <a key={link.label} href={link.href} target={link.href.startsWith('mailto:') ? undefined : '_blank'} rel="noopener noreferrer"
+          className={`group min-w-0 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 ${dark ? 'text-white/80 hover:text-white' : 'text-[#526b56] hover:text-[#303a32]'}`}>
+          <span className="block text-[10px] font-bold uppercase tracking-wider">{link.label}</span>
+          <span className="mt-1 flex items-start gap-2 text-sm font-semibold">
+            <span className="min-w-0 break-words">{link.detail}</span>
+            <Icon name="arrow" size={14} className="mt-0.5 shrink-0 transition group-hover:translate-x-0.5" />
+          </span>
+        </a>
+      ))}
+    </div>
+  )
+}
+
 type Page =
   | 'home'
   | 'map'
@@ -540,7 +580,7 @@ function App() {
             notify={notify}
           />
         )}
-        {page === 'service' && <ServicePage go={go} faq={faq} setFaq={setFaq} notify={notify} />}
+        {page === 'service' && <ServicePage go={go} faq={faq} setFaq={setFaq} />}
       </main>
 
       {page !== 'cashier' && (
@@ -562,6 +602,13 @@ function App() {
               </button>
             </div>
           </div>
+          <div className="mx-auto mt-7 grid max-w-[1320px] gap-7 border-t border-white/15 pt-7 md:grid-cols-[.7fr_1.3fr]">
+            <div>
+              <h2 className="font-display text-lg font-bold text-white">Hubungi {sgodeanContact.admin}</h2>
+              <p className="mt-2 flex items-center gap-2 text-white/80"><Icon name="clock" size={15} /> Jam pelayanan admin: {sgodeanContact.hours}</p>
+            </div>
+            <ContactLinks dark />
+          </div>
         </footer>
       )}
 
@@ -569,7 +616,7 @@ function App() {
         <button
           onClick={() => setChatOpen(!chatOpen)}
           className="btn-3d-emerald fixed bottom-6 right-6 z-40 grid h-14 w-14 place-items-center rounded-full text-white"
-          aria-label="Live chat"
+          aria-label={chatOpen ? "Tutup bantuan WhatsApp" : "Hubungi admin melalui WhatsApp"}
         >
           <Icon name={chatOpen ? 'close' : 'message'} size={21} />
         </button>
@@ -578,25 +625,30 @@ function App() {
       {page !== 'cashier' && chatOpen && (
         <div className="card-3d fixed bottom-24 right-5 z-40 w-[calc(100vw-40px)] max-w-[350px] overflow-hidden rounded-2xl">
           <div className="bg-[#526b56] p-4 text-white">
-            <p className="font-display text-sm font-bold">Admin Loket Sgodean</p>
-            <p className="mt-1 text-[10px] text-[#b7c4a8]">● Online • Siap membantu</p>
+            <p className="font-display text-sm font-bold">{sgodeanContact.admin}</p>
+            <p className="mt-1 text-[10px] text-[#b7c4a8]">Pelayanan admin • {sgodeanContact.hours}</p>
           </div>
           <div className="p-4">
             <div className="rounded-xl rounded-tl-none bg-[#e9e5d8] p-3 text-xs leading-5">
               Halo! Ada yang bisa kami bantu terkait kuota, tiket, atau reservasi?
             </div>
-            <div className="mt-3 flex gap-2">
-              <input
+            <form className="mt-3 flex gap-2" onSubmit={event => {
+              event.preventDefault()
+              const message = String(new FormData(event.currentTarget).get('message') || '').trim()
+              if (!message) return
+              window.location.assign(whatsappMessage(message))
+            }}>
+              <input name="message" required maxLength={1000} aria-label="Pesan untuk admin"
                 className="input-3d min-w-0 flex-1 rounded-lg px-3 py-2.5 text-xs"
                 placeholder="Ketik pesan..."
               />
-              <button
-                onClick={() => notify('Pesan terkirim ke petugas.')}
+              <button type="submit"
                 className="btn-3d-emerald rounded-lg px-4 text-xs font-bold text-white"
               >
-                Kirim
+                WhatsApp
               </button>
-            </div>
+            </form>
+            <p className="mt-3 text-[10px] leading-5 text-[#526b56]">Pesan dibuka di WhatsApp; tekan Kirim di sana untuk menghubungi admin.</p>
           </div>
         </div>
       )}
@@ -1419,12 +1471,12 @@ function MapPage({
               ● Sisa Kuota: {visitors === null ? 'Belum tersedia' : `${800 - visitors} Orang`}
             </div>
             <a
-              href="https://www.google.com/maps/dir/?api=1&destination=-7.630056,111.2735"
+              href={sgodeanContact.maps}
               target="_blank"
               rel="noreferrer"
               className="mt-4 block rounded-lg bg-[#1a73e8] px-4 py-3 text-center text-xs font-bold text-white shadow-sm hover:bg-[#1765cc]"
             >
-              Buka Rute Google Maps
+              Buka Lokasi di Google Maps
             </a>
           </div>
         </div>
@@ -3265,12 +3317,10 @@ function ServicePage({
   go,
   faq,
   setFaq,
-  notify,
 }: {
   go: (page: Page) => void
   faq: number | null
   setFaq: (value: number | null) => void
-  notify: (message: string) => void
 }) {
   const faqs = [
     [
@@ -3322,38 +3372,69 @@ function ServicePage({
         <div className="card-3d rounded-2xl p-6">
           <h2 className="font-display text-xl font-bold">Reservasi Rombongan</h2>
           <p className="mt-2 text-xs text-[#303a32]">
-            Isi data dan petugas kami akan menghubungi Anda.
+            Isi data untuk menghubungi admin melalui WhatsApp. Reservasi berlaku setelah mendapat konfirmasi.
           </p>
-          <div className="mt-5 space-y-4">
-            <input
-              className="input-3d w-full rounded-xl px-4 py-3 text-sm"
-              placeholder="Nama penanggung jawab"
-            />
-            <input
-              className="input-3d w-full rounded-xl px-4 py-3 text-sm"
-              placeholder="Nomor WhatsApp"
-            />
+          <form className="mt-5 space-y-4" onSubmit={event => {
+            event.preventDefault()
+            const data = new FormData(event.currentTarget)
+            const get = (key: string) => String(data.get(key) || '').trim()
+            const name = get('name'), phone = get('phone')
+            if (!name || !phone) return
+            const message = [
+              'Halo Wisata Sgodean, saya ingin mengajukan reservasi rombongan.',
+              'Nama penanggung jawab: ' + name,
+              'Nomor WhatsApp: ' + phone,
+              'Tanggal kunjungan: ' + get('date'),
+              'Jumlah orang: ' + get('quantity'),
+              'Catatan: ' + (get('notes') || '-'),
+            ].join('\n')
+            window.location.assign(whatsappMessage(message))
+          }}>
+            <label className="block text-xs font-bold">Nama penanggung jawab
+              <input name="name" required maxLength={100}
+                className="input-3d mt-2 w-full rounded-xl px-4 py-3 text-sm"
+                placeholder="Nama penanggung jawab" />
+            </label>
+            <label className="block text-xs font-bold">Nomor WhatsApp
+              <input name="phone" type="tel" inputMode="tel" required maxLength={25}
+                className="input-3d mt-2 w-full rounded-xl px-4 py-3 text-sm"
+                placeholder="Nomor WhatsApp" />
+            </label>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input type="date" className="input-3d w-full rounded-xl px-3 py-3 text-xs" />
-              <input
-                type="number"
-                className="input-3d w-full rounded-xl px-3 py-3 text-xs"
-                placeholder="Jumlah orang"
-              />
+              <label className="block text-xs font-bold">Tanggal kunjungan
+                <input name="date" type="date" required className="input-3d mt-2 w-full rounded-xl px-3 py-3 text-xs" />
+              </label>
+              <label className="block text-xs font-bold">Jumlah orang
+                <input name="quantity" type="number" min={1} step={1} required
+                  className="input-3d mt-2 w-full rounded-xl px-3 py-3 text-xs" placeholder="Jumlah orang" />
+              </label>
             </div>
-            <textarea
-              className="input-3d min-h-24 w-full rounded-xl px-4 py-3 text-sm"
-              placeholder="Catatan kunjungan"
-            />
-          </div>
-          <button
-            onClick={() => notify('Permintaan reservasi berhasil dikirim.')}
-            className="btn-3d-emerald mt-5 w-full rounded-xl px-5 py-3 text-xs font-bold text-white"
-          >
-            Kirim Permintaan Reservasi
-          </button>
+            <label className="block text-xs font-bold">Catatan (opsional)
+              <textarea name="notes" maxLength={500}
+                className="input-3d mt-2 min-h-24 w-full rounded-xl px-4 py-3 text-sm"
+                placeholder="Catatan kunjungan" />
+            </label>
+            <button type="submit"
+              className="btn-3d-emerald w-full rounded-xl px-5 py-3 text-xs font-bold text-white">
+              Lanjutkan Reservasi via WhatsApp
+            </button>
+            <p className="text-[10px] leading-5 text-[#526b56]">Data akan menjadi draf pesan WhatsApp. Periksa dan tekan Kirim di WhatsApp.</p>
+          </form>
         </div>
       </div>
+      <section className="card-3d mt-7 rounded-2xl p-6 sm:p-8">
+        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-display text-xl font-bold">Kontak Resmi {sgodeanContact.admin}</h2>
+            <p className="mt-2 flex items-center gap-2 text-xs text-[#526b56]"><Icon name="clock" size={15} /> Jam pelayanan admin: {sgodeanContact.hours}</p>
+          </div>
+          <a href={whatsappMessage('Halo Wisata Sgodean, saya ingin bertanya mengenai kunjungan.')} target="_blank" rel="noopener noreferrer"
+            className="btn-3d-emerald inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-xs font-bold text-white">
+            <Icon name="message" size={16} /> Hubungi Admin
+          </a>
+        </div>
+        <ContactLinks />
+      </section>
     </SubPageShell>
   )
 }

@@ -5,29 +5,17 @@
   "type": "module",
   "scripts": {
     "dev": "next dev -p 3000",
-    "build": "payload build",
+    "build": "next build",
     "start": "next start",
-    "format": "oxfmt",
-    "generate:importmap": "payload generate:importmap",
-    "generate:types": "payload generate:types",
-    "payload": "payload"
+    "format": "oxfmt"
   },
   "dependencies": {
-    "@payloadcms/figma": "1.0.0-beta.6",
-    "@payloadcms/next": "4.0.0-beta.12",
-    "@payloadcms/plugin-cloud-storage": "4.0.0-beta.12",
-    "@payloadcms/plugin-mcp": "4.0.0-beta.12",
-    "@payloadcms/richtext-lexical": "4.0.0-beta.12",
-    "@payloadcms/translations": "4.0.0-beta.12",
-    "@payloadcms/ui": "4.0.0-beta.12",
     "google-auth-library": "^11.4.1",
-    "graphql": "^16.8.1",
-    "html-react-parser": "^5.2.10",
-    "monaco-editor": "0.55.1",
     "next": "16.4.6",
-    "payload": "4.0.0-beta.12",
+    "postgres": "^4.3.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.0",
@@ -40,13 +28,6 @@
     "typescript": "6.0.3"
   },
   "engines": {
-    "node": "^24.22.3 || >=26.13.1",
-    "pnpm": "^9 || ^10 || ^11"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild",
-      "unrs-resolver"
-    ]
+    "node": "^24.22.3 || >=26.13.1"
   }
 }

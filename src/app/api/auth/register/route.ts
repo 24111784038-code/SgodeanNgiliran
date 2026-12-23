@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   }
 
   const ip = getClientIp(request)
-  const limit = checkRateLimit(`auth-register:${ip}`, REGISTER_LIMIT, REGISTER_WINDOW_MS)
+  const limit = await checkRateLimit(`auth-register:${ip}`, REGISTER_LIMIT, REGISTER_WINDOW_MS)
   if (!limit.allowed) {
     return Response.json(
       { error: `Terlalu banyak percobaan pendaftaran. Coba lagi dalam ${limit.retryAfterSeconds} detik.` },

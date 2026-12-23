@@ -42,7 +42,7 @@ export async function POST(request:Request){
   const csrf=validateCsrfRequest(request)
   if(!csrf.ok)return result({error:csrf.error},403)
   const key='auth-login:'+getClientIp(request)
-  const limit=peekRateLimit(key,LIMIT)
+  const limit=await peekRateLimit(key,LIMIT)
   if(!limit.allowed)return locked(limit.retryAfterSeconds)
 
   const body=await request.json().catch(()=>null)
@@ -50,8 +50,8 @@ export async function POST(request:Request){
   const identifier=typeof data.identifier==='string'?data.identifier.trim().toLowerCase():''
   const password=typeof data.password==='string'?data.password:''
   if(!identifier || identifier.length>254 || !password || password.length>128)return result({error:'Username/email dan password wajib diisi dengan benar.'},400)
-  function failed(){
-    const attempt=recordRateLimitFailure(key,LIMIT,WINDOW)
+  async function failed(){
+    const attempt=await recordRateLimitFailure(key,LIMIT,WINDOW)
     return attempt.allowed?result({error:'Username/email atau password tidak sesuai.'},401):locked(attempt.retryAfterSeconds)
   }
 
@@ -67,12 +67,12 @@ export async function POST(request:Request){
       return result({error:classified.error},classified.status)
     }
     try{
-      const cached=authenticateOffline(identifier,password,verifyPasswordScrypt)
+      const cached=await authenticateOffline(identifier,password,verifyPasswordScrypt)
       if(cached.status==='locked')return locked(cached.retryAfter)
       if(cached.status==='bad-password')return failed()
       if(cached.status!=='ok')return result({error:'Internet tidak tersedia dan akun belum diverifikasi online dalam 24 jam terakhir.'},503)
       const response=sessionResponse(request,cached.user,{ref:cached.ref,validUntil:cached.validUntil})
-      resetRateLimit(key)
+      await resetRateLimit(key)
       return response
     }catch{return result({error:'Login offline belum tersedia. Hubungkan internet dan coba lagi.'},503)}
   }
@@ -80,7 +80,7 @@ export async function POST(request:Request){
   const role=record?normalizeCashierRole(record.role):null
   const profile=record&&role?{id:record.id,name:record.name,username:record.username,email:record.email,role,passwordHash:record.passwordHash}:null
   try{
-    reconcileOnlineCashier(identifier,profile,record??undefined)
+    await reconcileOnlineCashier(identifier,profile,record??undefined)
   }catch{
     // Do not silently leave an outdated cache usable when online validation cannot reconcile it.
     return result({error:'Penyimpanan autentikasi lokal belum siap. Hubungi pengelola.'},503)
@@ -89,8 +89,8 @@ export async function POST(request:Request){
   if(!profile)return result({error:'Hak akses akun belum valid. Hubungi pengelola.'},403)
   try{
     const response=sessionResponse(request,profile)
-    rememberOnlineCashier(profile)
-    resetRateLimit(key)
+    await rememberOnlineCashier(profile)
+    await resetRateLimit(key)
     return response
   }catch{return result({error:'Login belum dapat disimpan. Periksa konfigurasi autentikasi server.'},503)}
 }

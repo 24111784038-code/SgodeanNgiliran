@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic'
 export async function GET() {
   const headers = { 'Cache-Control': 'no-store' }
   try {
-    const snapshot = readCapacity()
+    const snapshot = await readCapacity()
     return Response.json({
       localConnected: true,
       initialized: snapshot !== null,

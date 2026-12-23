@@ -1,6 +1,7 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { isCashierRole, type CashierRole } from './cashier-role'
 import { canUseOfflineSession, revokeOfflineSession, type OfflineRef } from './offline-cashier-auth'
+import { useCloudStorage, isCloudSessionRevoked } from './cloud-db'
 
 if (typeof window !== 'undefined') {
   throw new Error('src/lib/cashier-auth.ts hanya boleh dijalankan di server.')
@@ -156,7 +157,7 @@ export function createSessionToken(meta?: { username?: string; name?: string; ro
   }
 }
 
-export function verifySessionToken(token: string | undefined | null): CashierSessionPayload | null {
+export async function verifySessionToken(token: string | undefined | null): Promise<CashierSessionPayload | null> {
   if (!token || typeof token !== 'string') return null
   const secret = getSessionSecret()
   if (!secret) return null
@@ -197,26 +198,26 @@ export function verifySessionToken(token: string | undefined | null): CashierSes
     }
 
     pruneRevokedTokens(nowMs)
-    if (revokedTokens.has(decoded.jti)) {
+    if (revokedTokens.has(decoded.jti) || (useCloudStorage() && await isCloudSessionRevoked(decoded.jti))) {
       return null
     }
 
     if (decoded.offlineRef && (!decoded.username ||
-      !canUseOfflineSession(decoded.offlineRef, decoded.username, decoded.role, decoded.jti))) return null
+      !await canUseOfflineSession(decoded.offlineRef, decoded.username, decoded.role, decoded.jti))) return null
     return decoded as CashierSessionPayload
   } catch {
     return null
   }
 }
 
-export function revokeSessionToken(token: string | undefined | null): void {
-  const payload = verifySessionToken(token)
+export async function revokeSessionToken(token: string | undefined | null): Promise<void> {
+  const payload = await verifySessionToken(token)
   if (!payload) return
   pruneRevokedTokens(Date.now())
   revokedTokens.set(payload.jti, payload.exp * 1000)
-  if (payload.offlineRef) {
+  if (payload.offlineRef || useCloudStorage()) {
     // Persist logout of offline-issued sessions across local server restarts.
-    revokeOfflineSession(payload.jti, payload.exp * 1000)
+    await revokeOfflineSession(payload.jti, payload.exp * 1000)
   }
 }
 
@@ -240,9 +241,9 @@ export function readCookieFromRequest(request: Request, cookieName: string): str
   return null
 }
 
-export function getSessionFromRequest(request: Request): CashierSessionPayload | null {
+export async function getSessionFromRequest(request: Request): Promise<CashierSessionPayload | null> {
   const token = readCookieFromRequest(request, SESSION_COOKIE_NAME)
-  return verifySessionToken(token)
+  return await verifySessionToken(token)
 }
 
 function shouldUseSecureCookie(request: Request): boolean {

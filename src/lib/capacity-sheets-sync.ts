@@ -50,16 +50,16 @@ async function syncLogs(auth: JWT, spreadsheetId: string, events: CapacityEvent[
     })
   }
   // A retry after an ambiguous response re-reads IDs before appending.
-  renewCapacitySync(owner)
-  for (const event of events) markCapacityEventSynced(event.eventId, 'log')
+  await renewCapacitySync(owner)
+  for (const event of events) await markCapacityEventSynced(event.eventId, 'log')
   return events.length
 }
 
 export async function synchronizeCapacityQueue() {
-  const counts = readCapacitySyncCounts()
+  const counts = await readCapacitySyncCounts()
   if (!counts.pendingEvents) return { status:'idle' as const, logsSynced: 0, ticketsSynced: 0, ...counts }
   const owner = randomUUID()
-  const claim = claimCapacitySync(owner)
+  const claim = await claimCapacitySync(owner)
   if (!claim.acquired) return { status: claim.reason, retryAfterSeconds: claim.retryAfterSeconds, logsSynced:0, ticketsSynced:0, ...counts }
 
   let success = false
@@ -73,35 +73,35 @@ export async function synchronizeCapacityQueue() {
     // Also used by the existing transaction synchronization helper.
     const auth = client.auth
     const originalRequest = auth.request.bind(auth)
-    auth.request = ((options: Parameters<typeof auth.request>[0]) => {
-      renewCapacitySync(owner)
+    auth.request = (async (options: Parameters<typeof auth.request>[0]) => {
+      await renewCapacitySync(owner)
       return originalRequest({ ...options, timeout: 15000, retry: false })
     }) as typeof auth.request
 
-    const events = readPendingCapacityEvents(25)
+    const events = await readPendingCapacityEvents(25)
     logsSynced = await syncLogs(auth, client.spreadsheetId, events.filter(row => row.logSynced === 0), owner)
-    const tickets = events.flatMap(event => {
+    const tickets = (await Promise.all(events.map(async event => {
       if (event.transactionSynced || !event.ticketId) return []
-      const ticket = readLocalCapacityTicket(event.ticketId)
+      const ticket = await readLocalCapacityTicket(event.ticketId)
       if (!ticket) throw new Error('Tiket lokal tidak konsisten.')
       if (!isValidTransaction(ticket)) throw new CapacityError(409, 'Ada tiket lokal yang belum lolos validasi tarif. Data tetap disimpan.')
       return [{ eventId: event.eventId, ticket }]
-    })
+    }))).flat()
     if (tickets.length) {
-      renewCapacitySync(owner)
+      await renewCapacitySync(owner)
       const result = await syncTransactionsToSpreadsheet(auth, client.spreadsheetId, tickets.map(item => item.ticket))
-      renewCapacitySync(owner)
+      await renewCapacitySync(owner)
       const ids = new Set(result.syncedIds)
       for (const { eventId, ticket } of tickets) {
-        if (ids.has(ticket.id) && markLocalTicketSynced(eventId, ticket.status)) ticketsSynced += 1
+        if (ids.has(ticket.id) && await markLocalTicketSynced(eventId, ticket.status)) ticketsSynced += 1
       }
     }
     success = true
-    return { status:'ok' as const, logsSynced, ticketsSynced, ...readCapacitySyncCounts() }
+    return { status:'ok' as const, logsSynced, ticketsSynced, ...(await readCapacitySyncCounts()) }
   } catch(error) {
     const message = error instanceof CapacityError ? error.message : classifyGoogleSheetsError(error).error
-    return { status:'pending' as const, error:message, logsSynced, ticketsSynced, ...readCapacitySyncCounts() }
+    return { status:'pending' as const, error:message, logsSynced, ticketsSynced, ...(await readCapacitySyncCounts()) }
   } finally {
-    finishCapacitySync(owner, success)
+    await finishCapacitySync(owner, success)
   }
 }

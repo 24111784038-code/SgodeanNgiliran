@@ -8,8 +8,8 @@ export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
 const headers = { 'Cache-Control': 'no-store' }
 
-function authorize(request: Request) {
-  const session = getSessionFromRequest(request)
+async function authorize(request: Request) {
+  const session = await getSessionFromRequest(request)
   if (!session) return { ok: false as const, response: Response.json({ error: 'Sesi pengelola berakhir.' }, { status: 401, headers }) }
   if (session.role !== 'pengelola' || !session.username) {
     return { ok: false as const, response: Response.json({ error: 'Hanya akun Pengelola terdaftar dapat mengatur kapasitas.' }, { status: 403, headers }) }
@@ -18,21 +18,21 @@ function authorize(request: Request) {
 }
 
 export async function GET(request: Request) {
-  const access = authorize(request)
+  const access = await authorize(request)
   if (!access.ok) return access.response
   try {
     const eventId = new URL(request.url).searchParams.get('eventId')
-    const event = eventId && /^adm-[a-f0-9]{32}$/.test(eventId) ? readCapacityEvent(eventId) : null
+    const event = eventId && /^adm-[a-f0-9]{32}$/.test(eventId) ? await readCapacityEvent(eventId) : null
     const matched = event && event.username === access.actor.username &&
       (event.kind === 'OPENING' || event.kind === 'CORRECTION') ? { eventId: event.eventId } : null
-    const history = readRecentCapacityEvents(100).filter(row => row.kind === 'OPENING' || row.kind === 'CORRECTION').slice(0, 30).map(row => ({
+    const history = (await readRecentCapacityEvents(100)).filter(row => row.kind === 'OPENING' || row.kind === 'CORRECTION').slice(0, 30).map(row => ({
       eventId: row.eventId, kind: row.kind, occurredAt: row.occurredAt,
       cashierName: row.cashierName, delta: row.delta, insideAfter: row.insideAfter,
       reason: row.reason, synced: row.logSynced === 1,
     }))
     return Response.json({
-      snapshot: readCapacity(), maxCapacity: MAX_VISITOR_CAPACITY,
-      history, pendingEvents: readCapacitySyncCounts().pendingEvents, matched,
+      snapshot: await readCapacity(), maxCapacity: MAX_VISITOR_CAPACITY,
+      history, pendingEvents: (await readCapacitySyncCounts()).pendingEvents, matched,
     }, { headers })
   } catch {
     return Response.json({ error: 'Database lokal belum dapat dibaca.' }, { status: 503, headers })
@@ -42,7 +42,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const csrf = validateCsrfRequest(request)
   if (!csrf.ok) return Response.json({ error: csrf.error }, { status: 403, headers })
-  const access = authorize(request)
+  const access = await authorize(request)
   if (!access.ok) return access.response
   try {
     const raw: unknown = await request.json().catch(() => null)
@@ -58,8 +58,8 @@ export async function POST(request: Request) {
       throw new CapacityError(400, 'Data kapasitas atau konfirmasi tidak valid.')
     }
     const result = action === 'initialize'
-      ? initializeCapacity(eventId, access.actor, inside)
-      : correctCapacity(eventId, access.actor, inside, reason as string, expectedRevision as number)
+      ? await initializeCapacity(eventId, access.actor, inside)
+      : await correctCapacity(eventId, access.actor, inside, reason as string, expectedRevision as number)
     return Response.json({ recorded: true, duplicate: result.duplicate, eventId, snapshot: result.snapshot }, { headers })
   } catch (error) {
     if (error instanceof CapacityError) return Response.json({ error: error.message, rejected: true }, { status: error.status, headers })

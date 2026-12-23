@@ -20,7 +20,7 @@ const LOGIN_MAX_ATTEMPTS = 5
 const LOGIN_WINDOW_MS = 15 * 60 * 1000 // 15 menit
 
 export async function GET(request: Request) {
-  const session = getSessionFromRequest(request)
+  const session = await getSessionFromRequest(request)
   if (!session) {
     return Response.json(
       { authenticated: false },
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
 
   const ip = getClientIp(request)
   const limitKey = `auth-login:${ip}`
-  const limitStatus = peekRateLimit(limitKey, LOGIN_MAX_ATTEMPTS)
+  const limitStatus = await peekRateLimit(limitKey, LOGIN_MAX_ATTEMPTS)
   if (!limitStatus.allowed) {
     return Response.json(
       {
@@ -90,7 +90,7 @@ export async function POST(request: Request) {
   }
 
   if (!verification.ok) {
-    const failed = recordRateLimitFailure(limitKey, LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW_MS)
+    const failed = await recordRateLimitFailure(limitKey, LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW_MS)
     if (!failed.allowed) {
       return Response.json(
         {
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
     )
   }
 
-  resetRateLimit(limitKey)
+  await resetRateLimit(limitKey)
   const { token, payload, maxAgeSeconds } = createSessionToken()
 
   return Response.json(
@@ -138,7 +138,7 @@ export async function DELETE(request: Request) {
   }
 
   const token = readCookieFromRequest(request, SESSION_COOKIE_NAME)
-  revokeSessionToken(token)
+  await revokeSessionToken(token)
 
   return Response.json(
     { authenticated: false },
